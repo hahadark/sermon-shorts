@@ -59,7 +59,10 @@ impl App {
     pub(crate) fn poll_export(&mut self) {
         let Some(job) = &self.export else { return };
         if let Ok(r) = job.rx.try_recv() {
+            let pending = job.progress.lock().ok().and_then(|mut p| p.pending.take());
             self.export = None;
+            if let Some(old) = self.export_pending.take() { sermon_shorts::export::drop_pending(&old); }
+            self.export_pending = pending;
             match &r { Ok(_) => self.toast("MP4와 SRT를 저장했습니다"), Err(e) if e == export::CANCELLED => self.toast(export::CANCELLED), Err(e) => self.toast(format!("내보내기 실패: {e}")) }
             // 멈춘 것은 오류 창을 띄우지 않는다
             if !matches!(&r, Err(e) if e == export::CANCELLED) { self.export_result = Some(r); }
@@ -76,15 +79,57 @@ impl App {
         }
         if let Some(e) = self.export_error.clone() {
             let mut close = false;
+            let (mut again, mut restart) = (false, false);
+            let has_pending = self.export_pending.is_some();
             egui::Window::new(RichText::new("내보내기 실패").family(style::bold()).size(17.0)).id(egui::Id::unique("export-err")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.set_max_width(520.0);
                 ui.label(RichText::new(&e).size(13.5).color(style::TEXT2));
                 ui.add_space(10.0);
-                if style::tool(ui, "x", "닫기").clicked() { close = true; }
+                ui.horizontal(|ui| {
+                    if has_pending { if style::tool(ui, "folder-open", "다른 폴더에 저장…").clicked() { again = true; } }
+                    // 만들기 전에 막혔으면 (고른 곳에 쓸 수 없음) 바로 다른 곳을 골라 다시 내보낸다
+                    else if e.contains("저장하지 못했습니다") && style::tool(ui, "folder-open", "다른 폴더 고르기…").clicked() { restart = true; }
+                    if style::tool(ui, "x", "닫기").clicked() { close = true; }
+                });
             });
-            if close { self.export_error = None; }
+            if again { self.save_pending_export(); }
+            if restart { self.export_error = None; self.start_export(); }
+            if close { self.export_error = None; if let Some(p) = self.export_pending.take() { sermon_shorts::export::drop_pending(&p); } }
+        }
+        if let Some((e, is_project)) = self.save_error.clone() {
+            let (mut close, mut again) = (false, false);
+            egui::Window::new(RichText::new(if is_project { "프로젝트를 저장하지 못했습니다" } else { "저장하지 못했습니다" }).family(style::bold()).size(17.0)).id(egui::Id::unique("save-err")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.set_max_width(520.0);
+                ui.label(RichText::new(&e).size(13.5).color(style::TEXT2));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if is_project && style::tool(ui, "save", "다른 곳에 저장…").clicked() { again = true; }
+                    if style::tool(ui, "x", "닫기").clicked() { close = true; }
+                });
+            });
+            if close { self.save_error = None; }
+            if again { self.save_error = None; self.save_project(true); }
         }
         self.export_view_ui(ctx);
+    }
+
+    /// 다 만든 영상을 새로 고른 곳에 저장 (처음 고른 곳에 옮기지 못했을 때): 다시 만들지 않는다
+    pub(crate) fn save_pending_export(&mut self) {
+        let Some(p) = self.export_pending.clone() else { return };
+        let target = if let Ok(d) = std::env::var("SS_TEST_SAVE_DIR") { Some(PathBuf::from(d).join(export::default_name(&self.title))) }
+            else { rfd::FileDialog::new().set_title("영상 저장할 곳 다시 고르기").add_filter("MP4 영상", &["mp4"]).set_file_name(export::default_name(&self.title)).save_file() };
+        let Some(mut out) = target else { return };
+        if out.extension().map(|e| e.to_string_lossy().to_lowercase()) != Some("mp4".into()) { out.set_extension("mp4"); }
+        match export::save_pending(&p, &out) {
+            Ok(d) => {
+                self.export_pending = None; self.export_error = None;
+                if let Some(dir) = out.parent() && let Ok(s) = theme::save_settings(&json!({ "lastExportDir": dir.to_string_lossy() })) { self.settings = s; }
+                self.toast("MP4와 SRT를 저장했습니다");
+                self.open_export_view(d);
+            }
+            // 영상이 아직 임시 폴더에 있으면 창을 그대로 두고 다시 고를 수 있게
+            Err(e) => { if !p.mp4.exists() { self.export_pending = None; } self.export_error = Some(e); }
+        }
     }
 
     pub(crate) fn open_export_view(&mut self, d: export::Done) {

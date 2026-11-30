@@ -62,7 +62,25 @@ pub enum Encoder { Nvenc, X264 }
 
 #[derive(Default, Clone)]
 pub struct Progress { pub pct: f32, pub stage: String, pub done: Option<Result<Done, String>>, /// [멈추기]를 눌렀으면 true
-    pub cancel: bool }
+    pub cancel: bool,
+    /// 영상은 다 만들었는데 고른 곳에 옮기지 못했을 때: 만든 영상(임시 폴더)과 SRT 글. 화면에서 [다른 폴더에 저장]으로 다시 옮긴다 (save_pending)
+    pub pending: Option<Pending> }
+
+/// 다 만든 뒤 옮기지 못한 영상
+#[derive(Clone, Debug)]
+pub struct Pending { pub mp4: PathBuf, pub temp_dir: PathBuf, pub srt: String, pub duration: f64, pub secs: f64 }
+
+/// 다 만든 영상(옮기지 못한 것)을 사용자가 새로 고른 곳에 저장한다. 성공하면 임시 폴더를 지운다
+pub fn save_pending(p: &Pending, out: &Path) -> Result<Done, String> {
+    crate::savefile::place(&p.mp4, out)?;
+    let srt = srt_path_of(out);
+    let r = crate::savefile::write(&srt, p.srt.as_bytes()).map_err(|e| format!("영상은 저장했지만 SRT 는 저장하지 못했습니다. {e}"));
+    let _ = std::fs::remove_dir_all(&p.temp_dir);
+    r?;
+    Ok(Done { out: out.to_path_buf(), srt, duration: p.duration, secs: p.secs })
+}
+/// 옮기지 못한 영상을 버린다 (임시 폴더 지우기)
+pub fn drop_pending(p: &Pending) { let _ = std::fs::remove_dir_all(&p.temp_dir); }
 /// 멈췄을 때의 오류 글 (화면에서 오류 창 대신 알림만)
 pub const CANCELLED: &str = "내보내기를 멈췄습니다.";
 #[derive(Clone, Debug)]
@@ -401,6 +419,9 @@ pub fn run(mut r: Request, progress: Arc<Mutex<Progress>>) -> Result<Done, Strin
     // 구간을 원본 프레임 경계에 맞춘다 (고정 프레임률일 때만): 영상·소리 조각 길이를 같게 해 컷마다 소리가 밀리지 않게
     let grid = crate::media::probe(&r.source).ok().filter(|p| p.has_video && p.cfr && p.fps > 1.0 && p.fps < 241.0).map(|p| FrameGrid { fps: p.fps, t0: p.video_start });
     if let Some(g) = grid { let (s2, l2) = frame_align(&r.segs, &r.lines, g); r.segs = s2; r.lines = l2; }
+    // 고른 곳에 쓸 수 있는지 먼저 본다 (몇 분 걸려 만든 뒤에 실패하지 않게): 영상·SRT 자리 모두
+    crate::savefile::check(&r.out)?;
+    crate::savefile::check(&srt_path_of(&r.out))?;
     // 배경음악은 목록(id)으로만 받는다: 받은 파일 경로는 여기서 정한다
     r.bgm_file = None; r.bgm_plan = None;
     if let Some(b) = r.bgm.clone().filter(|b| b["id"].as_str().is_some_and(|s| !s.is_empty())) {
@@ -426,6 +447,9 @@ pub fn run(mut r: Request, progress: Arc<Mutex<Progress>>) -> Result<Done, Strin
     }
     let temp = std::env::temp_dir().join(format!("sshorts_export_{}_{}", std::process::id(), t0.elapsed().as_nanos() ^ (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0))));
     std::fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+    // ffmpeg 는 임시 폴더에 만들고, 다 되면 앱이 고른 곳으로 옮긴다 (보호 폴더에서 ffmpeg 만 막히는 일이 없게, 실패 이유를 앱이 정확히 알게)
+    let dest = std::mem::replace(&mut r.out, temp.join("out.mp4"));
+    let mut keep_temp = false;
     let cancelled = || progress.lock().map(|p| p.cancel).unwrap_or(false);
     let result = (|| {
         if cancelled() { return Err(CANCELLED.to_string()); }
@@ -443,11 +467,21 @@ pub fn run(mut r: Request, progress: Arc<Mutex<Progress>>) -> Result<Done, Strin
         }
         if cancelled() { let _ = std::fs::remove_file(&r.out); return Err(CANCELLED.to_string()); }
         res.map_err(|e| friendly_error(&e))?;
-        let srt = srt_path_of(&r.out);
-        std::fs::write(&srt, edl::to_srt(&r.lines)).map_err(|e| format!("SRT 저장 실패: {e}"))?;
+        set(99.5, "저장하는 중");
+        let srt_text = edl::to_srt(&r.lines);
+        if let Err(e) = crate::savefile::place(&r.out, &dest) {
+            if let Ok(mut p) = progress.lock() { p.pending = Some(Pending { mp4: r.out.clone(), temp_dir: temp.clone(), srt: srt_text, duration: total, secs: t0.elapsed().as_secs_f64() }); }
+            keep_temp = true;
+            return Err(format!("{e}
+
+영상은 다 만들어 두었습니다. [다른 폴더에 저장]을 누르면 다시 만들지 않고 바로 저장합니다."));
+        }
+        let srt = srt_path_of(&dest);
+        crate::savefile::write(&srt, srt_text.as_bytes()).map_err(|e| format!("영상은 {} 에 저장했지만 SRT 는 저장하지 못했습니다. {e}", dest.display()))?;
         set(100.0, "완료");
-        Ok(Done { out: r.out.clone(), srt, duration: total, secs: t0.elapsed().as_secs_f64() })
+        Ok(Done { out: dest.clone(), srt, duration: total, secs: t0.elapsed().as_secs_f64() })
     })();
-    if std::env::var("SS_KEEP_EXPORT_TEMP").is_err() { let _ = std::fs::remove_dir_all(&temp); } else { eprintln!("임시 폴더: {}", temp.display()); }
+    if std::env::var("SS_KEEP_EXPORT_TEMP").is_ok() { eprintln!("임시 폴더: {}", temp.display()); }
+    else if !keep_temp { let _ = std::fs::remove_dir_all(&temp); }
     result
 }

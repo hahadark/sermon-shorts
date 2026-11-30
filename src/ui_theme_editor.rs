@@ -267,8 +267,10 @@ impl App {
             "export" => {
                 let name = format!("theme_{}.json", e.theme["id"].as_str().unwrap_or("export"));
                 if let Some(p) = rfd::FileDialog::new().set_title("테마 내보내기").add_filter("JSON 파일", &["json"]).set_file_name(name).save_file() {
-                    let ok = std::fs::write(&p, serde_json::to_string_pretty(&e.theme).unwrap_or_default()).is_ok();
-                    self.toast(if ok { "테마를 내보냈습니다" } else { "내보내지 못했습니다" });
+                    match sermon_shorts::savefile::write(&p, serde_json::to_string_pretty(&e.theme).unwrap_or_default().as_bytes()) {
+                        Ok(()) => self.toast("테마를 내보냈습니다"),
+                        Err(err) => self.save_error = Some((err, false)),
+                    }
                 }
             }
             "font" => {

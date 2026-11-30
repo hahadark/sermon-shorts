@@ -56,6 +56,7 @@ bash tools/mac_smoke.sh dist/SermonShorts.app smoke   # 빈 사용자 자료로 
 - **키체인**: 비밀 값 암호 키는 `/usr/bin/security` 로 키체인 항목 `SermonShorts Safe Storage` 에서 읽는다(`src/secret.rs` 의 `mac_key`, Electron safeStorage 와 같은 방식). 사용자가 "허용"만 누르면 매번 묻고 "항상 허용"을 누르면 다시 안 묻는다.
 - **업데이트**: 앱이 `.app` 을 바꿔 끼운다(`updater.rs` 의 `mac_swap_script`, 격리 표시 제거·서명 확인). DMG 안이나 격리 위치(AppTranslocation)에서 실행 중이면 바꾸지 못하고 내려받기 안내만 한다. 0.4.1 다음 판부터 바뀐 부분만 받는다.
 - **예/아니요 창**: `style::confirm` (한국어 단추).
+- **고른 곳에 저장** (`src/savefile.rs`): 프로젝트·SRT·교인 자료·테마는 같은 폴더 임시 파일 → 바꿔 끼우기, 내보낸 영상은 ffmpeg 가 임시 폴더에 만든 뒤 앱이 옮긴다(다른 디스크면 복사). 영상 만들기 전에 그 자리에 쓸 수 있는지 먼저 본다. 맥은 개인정보 보호(데스크탑·문서·다운로드·외장 디스크 접근)가 막으면 EPERM(os error 1) → '시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더' 안내. 실제 맥에서 막힌 경우는 아직 확인 못 함.
 - **맥 내장 받아쓰기(자막 엔진)**: macOS 26 이상은 위스퍼 없이 애플 SpeechAnalyzer 로 자막을 만든다(`tools/mac_stt/main.swift` → 앱 묶음 `Resources/bin/ss-stt-apple`, `stt.rs` 의 `use_apple`). transcribe.py 와 같은 인자·결과 JSON. 실측(2026-11-18, M 맥): 20분 설교 7.6초, 말소리의 99% 가 낱말 시각 안, 낱말 사이 틈의 89% 가 실제 무음. '음·어' 같은 군말은 거의 받아 적지 않는다(군말 빼기가 찾을 것이 적다). 맥 받아쓰기가 실패하면 설치된 위스퍼로. `SS_STT_ENGINE=whisper|apple` 로 고정 가능. 도우미는 macOS 26 SDK 로만 만들어진다(맥 CI 에서 Xcode 26 고름, 없으면 빼고 묶음).
 - **맥 묶음 크기**: yt-dlp 는 묶지 않는다(첫 유튜브 사용 때 앱이 runtime/bin 에 받음, 시스템 점검에서는 '아직 안 받음'=꼭 필요 아님). 실행 파일은 strip -x. Apple 칩 기준 앱 192→151MB, DMG 117→78MB. 받은 yt-dlp 에 실행 권한을 주도록 고침(예전에는 맥에서 업데이트·403 재시도로 받은 yt-dlp 가 Permission denied).
 - **부드러운 미리보기**: 맥은 `h264_videotoolbox` 로 미리보기용 영상을 만든다(`src/proxy.rs`). 실제 맥에서 속도·품질 확인 안 됨.

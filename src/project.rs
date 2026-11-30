@@ -78,11 +78,9 @@ impl Project {
         Value::Object(out)
     }
 
-    /// 쓰다 끊겨도 원래 파일이 깨지지 않게: 임시 파일에 쓰고 바꿔 끼운다
+    /// 쓰다 끊겨도 원래 파일이 깨지지 않게: 같은 폴더 임시 파일에 쓰고 바꿔 끼운다 (savefile::write).
+    /// 안 되면 어디가 왜 안 되는지 사용자에게 보일 글을 오류로
     pub fn save(&self, path: &Path) -> Result<()> {
-        let tmp = path.with_extension("sshorts.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&self.to_json())?)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        crate::savefile::write(path, &serde_json::to_vec_pretty(&self.to_json())?).map_err(|e| anyhow!(e))
     }
 }

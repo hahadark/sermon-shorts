@@ -139,14 +139,8 @@ pub fn scene_url(rgba: &[u8], w: usize, h: usize) -> Option<String> {
 
 /// 저장 실패를 알아보기 쉬운 말로 (기존 writeFileFriendly)
 pub fn write_friendly(p: &Path, data: &[u8]) -> Result<(), String> {
-    std::fs::write(p, data).map_err(|e| {
-        let why = match e.kind() {
-            std::io::ErrorKind::PermissionDenied => "같은 이름의 파일이 다른 프로그램에서 열려 있거나 쓸 수 없는 곳입니다. 파일을 닫거나 다른 이름으로 저장해 주세요.".to_string(),
-            std::io::ErrorKind::NotFound if p.parent().is_some_and(|d| d.exists()) => "이 폴더에 쓸 수 없습니다. Windows 보안의 \"제어된 폴더 액세스\"가 막았을 수 있습니다. 다른 폴더를 고르거나 Windows 보안에서 SermonShorts 를 허용해 주세요.".into(),
-            _ => e.to_string(),
-        };
-        format!("저장하지 못했습니다. {why}")
-    })
+    // 고른 곳에만 쓰고, 안 되면 이유(제어된 폴더 액세스·열린 파일·권한 …)와 할 일을 알린다
+    crate::savefile::write(p, data)
 }
 pub fn safe_name(s: &str) -> String {
     let t: String = s.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();

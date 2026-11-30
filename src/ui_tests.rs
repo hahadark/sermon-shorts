@@ -487,6 +487,62 @@ impl App {
                 self.unsaved = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9;
             }
+            // 고른 폴더에 저장 (사관님 보고 "다른 폴더에 잘 안 돼"): SS_TEST_SAVE_TARGETS='폴더1|폴더2|…' 마다 프로젝트 저장 + 내보내기(MP4·SRT).
+            // 앞 20초만 남겨 짧게 내보낸다. 폴더마다 화면을 SS_SHOT_DIR/save_<번호>.png 로 (오류 창이 뜨면 그 창)
+            ("savefolders", 0) if t.t0.elapsed().as_secs_f64() > 3.0 => {
+                let first = self.project.words.iter().find(|w| !w.del).map(|w| w.start).unwrap_or(0.0);
+                for w in self.project.words.iter_mut() { if w.start > first + 20.0 { w.del = true; } }
+                // 시험 사용자 폴더에는 그 배경음악 파일이 없다
+                self.project.rest.remove("bgm");
+                self.commit(); self.recompute();
+                self.test_words = json!({ "i": 0, "results": [] }).to_string();
+                t.step = 1; t.t0 = Instant::now();
+            }
+            ("savefolders", 1) if t.t0.elapsed().as_secs_f64() > 0.5 => {
+                let info: Value = serde_json::from_str(&self.test_words).unwrap();
+                let i = info["i"].as_u64().unwrap() as usize;
+                let targets: Vec<String> = std::env::var("SS_TEST_SAVE_TARGETS").unwrap_or_default().split('|').filter(|s| !s.trim().is_empty()).map(String::from).collect();
+                let Some(dir) = targets.get(i).map(PathBuf::from) else {
+                    let mut info = info;
+                    // 폴더마다: 둘 다 저장되었거나, 둘 다 이유를 알리고 그 자리에 아무것도 만들지 않았거나
+                    let ok = info["results"].as_array().is_some_and(|rs| !rs.is_empty() && rs.iter().all(|r| (r["projectSaved"] == true && r["exported"] == true)
+                        || (r["saveError"].as_str().is_some_and(|e| e.contains("저장하지 못했습니다")) && r["exportError"].as_str().is_some_and(|e| e.contains("저장하지 못했습니다")) && r["nothingWritten"] == true)));
+                    info["pass"] = json!(ok);
+                    if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&info).unwrap()); }
+                    self.unsaved = false; ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9;
+                    return self.test = Some(test);
+                };
+                self.save_error = None; self.export_error = None;
+                self.project_path = Some(dir.join("설교 쇼츠 시험.sshorts"));
+                self.save_project(false);
+                self.export_to(dir.join("쇼츠 시험 영상.mp4"));
+                t.step = 2; t.t0 = Instant::now();
+            }
+            ("savefolders", 2) if self.export.is_none() && t.t0.elapsed().as_secs_f64() > 0.5 => {
+                // 결과 창(완성 영상·오류)이 그려진 뒤 찍는다
+                t.step = 3; t.t0 = Instant::now();
+            }
+            ("savefolders", 3) if t.t0.elapsed().as_secs_f64() > 1.2 => {
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap();
+                let i = info["i"].as_u64().unwrap() as usize;
+                let targets: Vec<String> = std::env::var("SS_TEST_SAVE_TARGETS").unwrap_or_default().split('|').filter(|s| !s.trim().is_empty()).map(String::from).collect();
+                let dir = PathBuf::from(&targets[i]);
+                let (pj, mp4) = (dir.join("설교 쇼츠 시험.sshorts"), dir.join("쇼츠 시험 영상.mp4"));
+                let r = json!({ "dir": dir, "projectSaved": pj.exists() && self.save_error.is_none(), "saveError": self.save_error.as_ref().map(|e| e.0.clone()),
+                    "exported": mp4.exists() && export::srt_path_of(&mp4).exists() && self.export_view.is_some(), "exportError": self.export_error, "pending": self.export_pending.is_some(),
+                    "nothingWritten": !pj.exists() && !mp4.exists(), "mp4Bytes": mp4.metadata().map(|m| m.len()).unwrap_or(0) });
+                info["results"].as_array_mut().unwrap().push(r);
+                info["i"] = json!(i + 1);
+                self.test_words = info.to_string();
+                if let Ok(d) = std::env::var("SS_SHOT_DIR") { shot(ctx, Some(PathBuf::from(d).join(format!("save_{i}.png"))), false); }
+                t.step = 4; t.t0 = Instant::now();
+            }
+            ("savefolders", 4) if t.t0.elapsed().as_secs_f64() > 1.0 => {
+                if let Some(v) = self.export_view.take() { drop(v); }
+                self.save_error = None; self.export_error = None;
+                if let Some(p) = self.export_pending.take() { export::drop_pending(&p); }
+                t.step = 1; t.t0 = Instant::now();
+            }
             // 나누기 글자 쪽 (실제 설교로 재현): SS_TEST_SPLIT_AT 초가 든 단어의 칸을 열고 파형의 그 자리를 눌러 X → 글자가 간 조각 · 빈 조각 Delete → 저장·SRT.
             // SS_TEST_SPLIT_WANT=first|second 면 글자가 그 조각에 가야 통과
             ("splitside", 0) if t.t0.elapsed().as_secs_f64() > 3.0 => {

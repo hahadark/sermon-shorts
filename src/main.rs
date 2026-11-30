@@ -220,6 +220,10 @@ pub(crate) struct App {
     pub export: Option<ui_export::Job>,
     pub export_result: Option<Result<export::Done, String>>,
     pub export_error: Option<String>,
+    /// 영상은 다 만들었는데 고른 곳에 옮기지 못한 것 (오류 창의 [다른 폴더에 저장])
+    pub export_pending: Option<export::Pending>,
+    /// 저장 실패 (창으로 알림: 이유, 프로젝트면 [다른 곳에 저장]): (글, 프로젝트인가)
+    pub save_error: Option<(String, bool)>,
     pub export_view: Option<ui_export::ExportView>,
     pub bg_uploads: Vec<ui_export::ExportView>,
     pub uploaded: HashMap<PathBuf, sermon_shorts::ytupload::Uploaded>,
@@ -245,7 +249,7 @@ impl App {
             speaker_pick: def.clone().unwrap_or_else(|| SPEAKER_CUSTOM.into()), speaker_custom: if def.is_none() { String::new() } else { String::new() },
             church, church_save_at: None, crop: export::Crop::default(), crop_drag: None, stage: stage::Stage::new(ctx),
             import: Default::default(), audio: Default::default(), bgm: Default::default(), ai: Default::default(), prefs: Default::default(), sys: Default::default(), sys_queue_after_refresh: false, chat: Default::default(), rec: Default::default(), upd: ui_update::UpdState::new(true), pe: Default::default(), test_stable: Default::default(), asv: Default::default(), theme_ed: Default::default(), materials: Default::default(), proxy: Default::default(), panes: ui_panes::Panes::load(),
-            export: None, export_result: None, export_error: None, export_view: None, bg_uploads: vec![], uploaded: HashMap::new(),
+            export: None, export_result: None, export_error: None, export_pending: None, save_error: None, export_view: None, bg_uploads: vec![], uploaded: HashMap::new(),
         };
         app.theme_changed();
         app
@@ -410,12 +414,15 @@ impl App {
                 rfd::FileDialog::new().set_title("프로젝트 저장").add_filter("설교 쇼츠 프로젝트", &["sshorts"]).set_file_name(name).save_file()
             }
         };
-        let Some(path) = path else { return };
+        let Some(mut path) = path else { return };
+        // 이름만 넣고 확장자를 안 붙였으면 .sshorts 를 붙인다 (다시 열 때 프로젝트로 보이게)
+        if path.extension().map(|e| e.to_string_lossy().to_lowercase()) != Some("sshorts".into()) { let n = format!("{}.sshorts", path.file_name().unwrap_or_default().to_string_lossy()); path.set_file_name(n); }
         self.project.playhead = self.player.src_now();
         self.write_project_design();
         match self.project.save(&path) {
-            Ok(()) => { self.project_path = Some(path.clone()); self.unsaved = false; self.toast(format!("저장했습니다: {}", path.file_name().unwrap_or_default().to_string_lossy())); }
-            Err(e) => self.toast(format!("저장하지 못했습니다: {e}")),
+            Ok(()) => { self.project_path = Some(path.clone()); self.unsaved = false; self.save_error = None; self.toast(format!("저장했습니다: {}", path.display())); }
+            // 고른 곳에만 저장한다: 안 되면 이유와 할 일을 창으로 (알림은 금방 사라져 놓치기 쉽다)
+            Err(e) => { self.save_error = Some((e.to_string(), true)); self.toast("저장하지 못했습니다"); }
         }
     }
 
