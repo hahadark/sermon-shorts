@@ -11,6 +11,10 @@ on:
       with_cross:
         type: boolean
         default: false
+      # Intel 맥 판도 (0.5.0 만: 0.4.x Intel 사용자가 자동 업데이트로 0.5.0 까지 받게)
+      with_intel:
+        type: boolean
+        default: false
 
 jobs:
   mac:
@@ -19,7 +23,7 @@ jobs:
       matrix:
         # art: 결과물 이름, target: 교차 빌드 대상(비면 그 서버 칩 그대로)
         # Intel 맥 판은 0.5.0 다음부터 만들지 않는다 (사관님 결정 2026-11-30: 릴리스는 Apple 칩 맥 + Windows 만)
-        include: ${{ fromJSON(inputs.with_cross && '[{"runner":"macos-15","arch":"arm64","label":"arm64","art":"mac-arm64","target":""},{"runner":"macos-15-intel","arch":"arm64","label":"arm64","art":"mac-arm64-cross","target":"aarch64-apple-darwin"}]' || '[{"runner":"macos-15","arch":"arm64","label":"arm64","art":"mac-arm64","target":""}]') }}
+        include: ${{ fromJSON(inputs.with_cross && (inputs.with_intel && '[{"runner":"macos-15","arch":"arm64","label":"arm64","art":"mac-arm64","target":""},{"runner":"macos-15-intel","arch":"x64","label":"intel","art":"mac-intel","target":""},{"runner":"macos-15-intel","arch":"arm64","label":"arm64","art":"mac-arm64-cross","target":"aarch64-apple-darwin"}]' || '[{"runner":"macos-15","arch":"arm64","label":"arm64","art":"mac-arm64","target":""},{"runner":"macos-15-intel","arch":"arm64","label":"arm64","art":"mac-arm64-cross","target":"aarch64-apple-darwin"}]') || '[{"runner":"macos-15","arch":"arm64","label":"arm64","art":"mac-arm64","target":""}]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4

@@ -23,6 +23,7 @@ jobs:
     uses: ./.github/workflows/rust-mac.yml
     with:
       with_cross: true
+      with_intel: ${{ startsWith(github.ref_name, 'rust-v0.5.0') }}   # Intel 맥은 0.5.0 까지만 (자동 업데이트용에만 넣음)
     secrets: inherit
   win:
     if: ${{ !contains(github.ref_name, '+') }}
@@ -75,6 +76,12 @@ jobs:
           # 자동 업데이트용: 업데이터가 찾는 이름 그대로
           cp "all/$R-win-x64.zip" "all/$R-mac-arm64.zip" upd/
           for l in win-x64 mac-arm64; do for p in files.json core.zip assets.zip tools.zip; do cp "all/$R-$l-$p" upd/; done; done
+          # Intel 맥(0.5.0 만): 만들었으면 자동 업데이트용에만
+          if ls art/mac-intel/*.zip >/dev/null 2>&1; then
+            for f in "$R-mac-intel.zip" "$R-mac-intel-files.json" "$R-mac-intel-core.zip" "$R-mac-intel-assets.zip" "$R-mac-intel-tools.zip"; do
+              test -f "art/mac-intel/$f" || { echo "::error::없음: $f"; exit 1; }; cp "art/mac-intel/$f" upd/
+            done; echo "Intel 맥: 자동 업데이트용에 넣음" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           { (cd pub && sha256sum *); (cd upd && sha256sum *); } > sums.txt   # upd 밖에 먼저 써야 목록에 자기 자신이 안 들어감
           mv sums.txt upd/SHA256SUMS-rust.txt
           cat upd/SHA256SUMS-rust.txt
