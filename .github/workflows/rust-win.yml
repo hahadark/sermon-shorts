@@ -1,5 +1,5 @@
 # rust 가지를 푸시하면 Windows 압축본(zip)·설치 프로그램(Setup.exe)·덩어리를 만들어 내려받을 수 있게 둔다 (PC 의 tools/win_package.ps1 과 같은 순서).
-# ffmpeg·yt-dlp·LICENSE·읽어보세요 는 가장 최근 Rust 릴리스의 Windows 압축본에서 가져온다 (PC 에서 -BinFrom 으로 주던 이전 패키지).
+# ffmpeg·yt-dlp·LICENSE·읽어보세요 는 가장 최근 Rust 릴리스(자동 업데이트용)의 Windows 압축본에서 가져온다 (PC 에서 -BinFrom 으로 주던 이전 패키지).
 # 릴리스에 올리는 일은 사람이 확인한 뒤 따로 한다.
 name: Rust Windows
 
@@ -32,7 +32,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = gh release list -R $env:GITHUB_REPOSITORY --limit 30 --json tagName,isPrerelease,isDraft --jq '[.[] | select((.tagName | startswith("rust-v")) and (.isPrerelease | not) and (.isDraft | not))][0].tagName'
+          # 0.5.0 부터 묶음 ZIP 은 자동 업데이트용 릴리스(rust-vX.Y.Z+update)에 있다. 없으면 예전처럼 가장 새 Rust 릴리스
+          $rels = gh release list -R $env:GITHUB_REPOSITORY --limit 30 --json tagName,isPrerelease,isDraft --jq '[.[] | select((.tagName | startswith("rust-v")) and (.isPrerelease | not) and (.isDraft | not)) | .tagName]' | ConvertFrom-Json
+          $tag = @($rels | Where-Object { $_ -like '*+update' }) + @($rels) | Select-Object -First 1
           "이전 판: $tag"
           $prev = Join-Path $env:RUNNER_TEMP 'prev'; New-Item -ItemType Directory $prev | Out-Null
           gh release download $tag -R $env:GITHUB_REPOSITORY -p 'SermonShorts-Rust-*-win-x64.zip' -D $prev

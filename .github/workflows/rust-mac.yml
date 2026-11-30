@@ -1,4 +1,4 @@
-# rust 가지를 푸시하면 맥(Apple 칩·Intel) 앱을 빌드하고 실행 시험한 뒤 ZIP·DMG 를 내려받을 수 있게 둔다.
+# rust 가지를 푸시하면 맥(Apple 칩) 앱을 빌드하고 실행 시험한 뒤 ZIP·DMG 를 내려받을 수 있게 둔다.
 # 릴리스에 올리는 일은 사람이 확인한 뒤 따로 한다 (Electron 판 release.yml 은 main 에만 있다).
 name: Rust Mac
 
@@ -18,7 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         # art: 결과물 이름, target: 교차 빌드 대상(비면 그 서버 칩 그대로)
-        include: ${{ fromJSON(inputs.with_cross && '[{"runner":"macos-15","arch":"arm64","label":"arm64","art":"mac-arm64","target":""},{"runner":"macos-15-intel","arch":"x64","label":"intel","art":"mac-intel","target":""},{"runner":"macos-15-intel","arch":"arm64","label":"arm64","art":"mac-arm64-cross","target":"aarch64-apple-darwin"}]' || '[{"runner":"macos-15","arch":"arm64","label":"arm64","art":"mac-arm64","target":""},{"runner":"macos-15-intel","arch":"x64","label":"intel","art":"mac-intel","target":""}]') }}
+        # Intel 맥 판은 0.5.0 다음부터 만들지 않는다 (사관님 결정 2026-11-30: 릴리스는 Apple 칩 맥 + Windows 만)
+        include: ${{ fromJSON(inputs.with_cross && '[{"runner":"macos-15","arch":"arm64","label":"arm64","art":"mac-arm64","target":""},{"runner":"macos-15-intel","arch":"arm64","label":"arm64","art":"mac-arm64-cross","target":"aarch64-apple-darwin"}]' || '[{"runner":"macos-15","arch":"arm64","label":"arm64","art":"mac-arm64","target":""}]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +43,7 @@ jobs:
             mkdir -p target/release; cp target/${{ matrix.target }}/release/sermon_shorts target/release/sermon_shorts.cross
           else cargo build --release; fi
       - name: 계산 시험 (공개 저장소에 있는 자료로)
-        if: matrix.target == ''   # 교차 빌드는 같은 시험을 Intel 판이 하므로 건너뜀 (시험용으로 다시 컴파일하는 시간 절약)
+        if: matrix.target == ''   # 교차 빌드는 같은 시험을 Apple 칩 판이 하므로 건너뜀 (시험용으로 다시 컴파일하는 시간 절약)
         run: cargo test --release --test bgm_parity --test llm_parity --test settings_parity --test snap_parity --test ytmeta_parity --test mac_crypt_parity --test delta --test json3_words --test retime --test word_split --test word_trim
       - name: 서명 인증서 넣기 (업데이트해도 같은 앱으로 보이게)
         env:

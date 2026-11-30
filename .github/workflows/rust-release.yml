@@ -1,7 +1,13 @@
-# 릴리스: rust 가지 커밋에 rust-vX.Y.Z 태그를 붙여 푸시하면 맥(Apple 칩·Intel)·Windows 를 빌드·시험하고,
-# 해시 목록을 만들어 GitHub 릴리스(Latest)로 올린다. 사람은 버전 올림·릴리스 노트·태그만 한다.
+# 릴리스: rust 가지 커밋에 rust-vX.Y.Z 태그를 붙여 푸시하면 맥(Apple 칩)·Windows 를 빌드·시험하고 GitHub 릴리스로 올린다.
+# 사람은 버전 올림·릴리스 노트·태그만 한다.
 #   1) Cargo.toml(+Cargo.lock) 버전을 X.Y.Z 로, docs/release-notes/X.Y.Z.md 작성 → rust 가지에 커밋·푸시
 #   2) git tag rust-vX.Y.Z && git push origin rust-vX.Y.Z
+# 올리는 곳 (사관님 결정 2026-11-30: 이용자가 뭘 받을지 헷갈리지 않게 보이는 파일은 세 개만):
+#   - rust-vX.Y.Z (Latest): Windows 설치판 · Windows 포터블 · Mac Apple 실리콘 dmg 세 파일만
+#   - rust-vX.Y.Z+update (Latest 아님, '자동 업데이트용'): 앱의 자동 업데이트가 찾는 파일
+#     (묶음 ZIP·SHA256SUMS-rust.txt·파일 목록·core/assets/tools 덩어리). 0.4.x 업데이터는 릴리스 목록에서
+#     태그를 버전으로 읽고('+' 뒤는 버림) 프리릴리스는 건너뛰며, 묶음 ZIP 과 해시 목록이 같은 릴리스에 있어야 고른다.
+#     그래서 이 릴리스는 정식(프리릴리스 아님)이어야 한다. 새 판을 올리면 예전 +update 릴리스·태그는 지운다.
 # 리허설: rust-vX.Y.Z-dry1 처럼 뒤에 '-글자'를 붙인 태그는 모든 단계를 하되 숨은 초안(draft)으로만 올린다 (사용자·자동 업데이트에 안 보임).
 # Apple 칩 맥 서버를 받지 못해 그 빌드가 취소되면(2026-11 에 잦음) Intel 서버에서 교차 빌드한 Apple 칩 판을 대신 올린다(실행 시험은 못 함).
 name: Rust Release
@@ -12,17 +18,20 @@ on:
 
 jobs:
   mac:
+    # +update 태그(자동 업데이트용 릴리스)는 이 워크플로가 만드는 것이라 다시 빌드하지 않는다
+    if: ${{ !contains(github.ref_name, '+') }}
     uses: ./.github/workflows/rust-mac.yml
     with:
       with_cross: true
     secrets: inherit
   win:
+    if: ${{ !contains(github.ref_name, '+') }}
     uses: ./.github/workflows/rust-win.yml
     secrets: inherit
   release:
     needs: [mac, win]
     # 맥 묶음 중 Apple 칩 서버 빌드만 실패해도 교차 빌드가 있으면 올린다 (아래에서 확인)
-    if: ${{ !cancelled() && needs.win.result == 'success' }}
+    if: ${{ !cancelled() && !contains(github.ref_name, '+') && needs.win.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -46,26 +55,50 @@ jobs:
       - name: 올릴 파일 모으기
         run: |
           set -euo pipefail
-          mkdir up
+          mkdir all pub upd
           # Apple 칩: 그 칩 서버에서 만든 것(실행 시험까지 한 것) 먼저, 없으면 Intel 서버 교차 빌드
           if ls art/mac-arm64/*.dmg >/dev/null 2>&1; then A=art/mac-arm64; echo "Apple 칩: Apple 칩 서버 빌드" | tee -a "$GITHUB_STEP_SUMMARY"
           elif ls art/mac-arm64-cross/*.dmg >/dev/null 2>&1; then A=art/mac-arm64-cross; echo "Apple 칩: Apple 칩 서버를 받지 못해 Intel 서버 교차 빌드를 올림 (실행 시험 없음)" | tee -a "$GITHUB_STEP_SUMMARY"
           else echo "::error::Apple 칩 맥 판이 없습니다"; exit 1; fi
-          cp "$A"/* art/mac-intel/* art/win-x64/* up/
-          for f in win-x64.zip mac-arm64.dmg mac-arm64.zip mac-intel.dmg mac-intel.zip win-x64-files.json mac-arm64-files.json mac-intel-files.json; do
-            test -f "up/SermonShorts-Rust-$VER-$f" || { echo "::error::없음: SermonShorts-Rust-$VER-$f"; exit 1; }
+          cp "$A"/* art/win-x64/* all/
+          R="SermonShorts-Rust-$VER"
+          for f in "$R-win-x64.zip" "SermonShorts-Rust-Setup-$VER-x64.exe" "$R-mac-arm64.dmg" "$R-mac-arm64.zip"; do
+            test -f "all/$f" || { echo "::error::없음: $f"; exit 1; }
           done
-          test -f "up/SermonShorts-Rust-Setup-$VER-x64.exe" || { echo "::error::Windows 설치 프로그램이 없습니다"; exit 1; }
-          # 예전 Electron판이 스스로 업데이트해 새 판 안내를 받도록: 이전 Rust 릴리스의 latest.yml·Setup·blockmap 을 그대로 다시 올린다
-          PREV=$(gh release list -R "$REPO" --limit 30 --json tagName,isPrerelease,isDraft --jq '[.[] | select((.tagName | startswith("rust-v")) and (.isPrerelease | not) and (.isDraft | not))][0].tagName')
-          echo "이전 판: $PREV"
-          gh release download "$PREV" -R "$REPO" -D up -p latest.yml -p 'SermonShorts-Setup-*-x64.exe' -p 'SermonShorts-Setup-*-x64.exe.blockmap'
-          cd up
-          { for f in "SermonShorts-Rust-$VER-win-x64.zip" "SermonShorts-Rust-Setup-$VER-x64.exe" "SermonShorts-Rust-$VER-mac-arm64.dmg" "SermonShorts-Rust-$VER-mac-arm64.zip" "SermonShorts-Rust-$VER-mac-intel.dmg" "SermonShorts-Rust-$VER-mac-intel.zip"; do sha256sum "$f"; done
-            for p in files.json core.zip assets.zip tools.zip; do for f in SermonShorts-Rust-$VER-*-$p; do sha256sum "$f"; done; done; } > SHA256SUMS-rust.txt
-          cat SHA256SUMS-rust.txt
-          ls -la | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: 릴리스 올리기 (Latest, 리허설은 초안)
+          for l in win-x64 mac-arm64; do for p in files.json core.zip assets.zip tools.zip; do
+            test -f "all/$R-$l-$p" || { echo "::error::없음: $R-$l-$p"; exit 1; }
+          done; done
+          # 보이는 릴리스: 이름만 보고 알게
+          cp "all/SermonShorts-Rust-Setup-$VER-x64.exe" "pub/SermonShorts-$VER-Windows-Setup.exe"
+          cp "all/$R-win-x64.zip" "pub/SermonShorts-$VER-Windows-Portable.zip"
+          cp "all/$R-mac-arm64.dmg" "pub/SermonShorts-$VER-Mac-AppleSilicon.dmg"
+          # 자동 업데이트용: 업데이터가 찾는 이름 그대로
+          cp "all/$R-win-x64.zip" "all/$R-mac-arm64.zip" upd/
+          for l in win-x64 mac-arm64; do for p in files.json core.zip assets.zip tools.zip; do cp "all/$R-$l-$p" upd/; done; done
+          { (cd pub && sha256sum *); (cd upd && sha256sum *); } > upd/SHA256SUMS-rust.txt
+          cat upd/SHA256SUMS-rust.txt
+          ls -la pub upd | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: 릴리스 올리기 (Latest + 자동 업데이트용, 리허설은 초안)
         run: |
-          if [ "${DRY:-}" = 1 ]; then gh release create "$TAG" -R "$REPO" --verify-tag --draft --prerelease --title "[리허설] 설교 쇼츠 $VER" --notes-file "docs/release-notes/$VER.md" up/*
-          else gh release create "$TAG" -R "$REPO" --verify-tag --latest --title "설교 쇼츠 $VER" --notes-file "docs/release-notes/$VER.md" up/*; fi
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          U="$TAG+update"
+          cat > upd-notes.md <<EOF
+          설교 쇼츠 $VER 의 **자동 업데이트용 파일**입니다 (앱이 스스로 받습니다). 직접 받지 마세요.
+
+          새 판 받기: https://github.com/$REPO/releases/tag/$TAG
+          EOF
+          sed -i 's/^ *//' upd-notes.md
+          P=("pub/SermonShorts-$VER-Windows-Setup.exe#Windows 설치판 (보통 이것)" "pub/SermonShorts-$VER-Windows-Portable.zip#Windows 포터블 (압축 풀어 바로 실행)" "pub/SermonShorts-$VER-Mac-AppleSilicon.dmg#Mac Apple 실리콘 (M1 이상)")
+          if [ "${DRY:-}" = 1 ]; then
+            gh release create "$TAG" -R "$REPO" --verify-tag --draft --prerelease --title "[리허설] 설교 쇼츠 $VER" --notes-file "docs/release-notes/$VER.md" "${P[@]}"
+            gh release create "$U" -R "$REPO" --target "$SHA" --draft --prerelease --title "[리허설] 자동 업데이트용 $VER" --notes-file upd-notes.md upd/*
+          else
+            gh release create "$TAG" -R "$REPO" --verify-tag --latest --title "설교 쇼츠 $VER" --notes-file "docs/release-notes/$VER.md" "${P[@]}"
+            gh release create "$U" -R "$REPO" --target "$SHA" --latest=false --title "자동 업데이트용 $VER (받지 마세요)" --notes-file upd-notes.md upd/*
+            # 예전 자동 업데이트용 릴리스·태그 지우기 (지금 것만 남김). 0.4.x·새 판 업데이터 모두 가장 새 +update 만 있으면 된다
+            gh release list -R "$REPO" --limit 100 --json tagName,isDraft --jq '.[] | select((.isDraft | not) and (.tagName | test("^rust-v[0-9.]+\\+update$"))) | .tagName' | while read -r t; do
+              [ "$t" = "$U" ] && continue
+              echo "예전 자동 업데이트용 지움: $t"; gh release delete "$t" -R "$REPO" --yes --cleanup-tag
+            done
+          fi
