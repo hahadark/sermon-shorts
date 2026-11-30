@@ -192,7 +192,7 @@
 
 - Copyright © 2026 hahadark. All rights reserved. 소스는 열람용으로 공개하며 오픈소스 라이선스를 부여하지 않습니다. 앱 코드를 복사·수정·재배포하려면 저작자의 허락이 필요합니다.
 - 함께 배포하는 **글꼴은 모두 SIL Open Font License(OFL)** 입니다: Noto Sans KR, Pretendard, 나눔고딕, 나눔손글씨 펜, 연성, 도현, 검은고딕. 전문은 [`assets/fonts`](assets/fonts)의 `OFL-*.txt`. 교회 전용 글꼴·로고는 들어 있지 않습니다.
-- 함께 쓰는 프로그램: ffmpeg·ffprobe(GPL), yt-dlp, pdf.js(Apache-2.0), [Lucide 아이콘](assets/icons/LICENSE-lucide.txt)(ISC). 각자의 라이선스를 따릅니다.
+- 함께 쓰는 프로그램: ffmpeg·ffprobe(GPL), yt-dlp, pdf.js(Apache-2.0), [Lucide 아이콘](assets/icons/LICENSE-lucide.txt)(ISC). 각자의 라이선스를 따릅니다. 자세한 목록: [제3자 구성 요소 안내](docs/THIRD_PARTY_NOTICES.md)
 - 배경음악은 앱에 들어 있지 않습니다. 곡마다 라이선스와 출처 표시 조건을 확인하세요.
 
 ---
