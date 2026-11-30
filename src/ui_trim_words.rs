@@ -4,7 +4,7 @@ use crate::*;
 use crate::ui_trim::{BAR_H, RATE, STRIP_H};
 
 /// 단어별 조정 칸에서 한 화면 동안 모은 일 (다 그린 뒤 한 번에)
-enum WAct { Select(usize, char), Edge(char), BeginDrag(usize, char), Drag(f64), EndDrag, Set(char, f64), Nudge(f64), Listen, Reset, Cursor(f64), Split, Del, Gap }
+enum WAct { Select(usize, char), Edge(char), BeginDrag(usize, char), Drag(f64), EndDrag, Set(char, f64), Nudge(f64), Listen, Reset, Cursor(f64), Split, Del, Gap, Text }
 
 /// 자를 자리 선 색
 const CUT_RED: Color32 = Color32::from_rgb(0xdc, 0x26, 0x26);
@@ -110,15 +110,8 @@ impl App {
         let (ws_, we) = (ws[i].start, ws[i].end);
         let min = sermon_shorts::word_trim::MIN_LEN * 2.0;
         if at - ws_ < min || we - at < min { self.toast("단어 끝에 너무 가깝습니다. 조금 안쪽을 눌러 주세요"); return; }
-        // 글자는 소리가 큰 쪽에 (소리를 아직 못 읽었으면 긴 쪽)
-        let v0 = t.wview.0;
-        let text_first = match &t.wpcm {
-            Some(pcm) if !pcm.is_empty() => {
-                let en = |a: f64, b: f64| -> f64 { let (x, y) = ((((a - v0) * RATE as f64).max(0.0) as usize).min(pcm.len()), (((b - v0) * RATE as f64).max(0.0) as usize).min(pcm.len())); pcm[x..y.max(x)].iter().map(|v| (*v as f64) * (*v as f64)).sum() };
-                en(ws_, at) >= en(at, we)
-            }
-            _ => at - ws_ >= we - at,
-        };
+        // 글자는 그 말이 실제로 든 쪽에: 인식 원래 자리 안쪽, 아니면 말소리가 난 시간이 긴 쪽 (word_trim::text_first)
+        let text_first = sermon_shorts::word_trim::text_first(&ws[i], at, t.wpcm.as_deref().map(|p| (p.as_slice(), RATE as f64, t.wview.0)));
         let was_blank = sermon_shorts::word_trim::blank(&ws[i]);
         self.stop_solo();
         self.player.stop(); self.trim_loop = None;
@@ -129,7 +122,23 @@ impl App {
         self.refit_trim_range();
         let sel = if text_first || was_blank { i + 1 } else { i };
         if let Some(t) = &mut self.trim { t.word = Some(sel); t.wedge = if sel == i { 'E' } else { 'S' }; t.wfocus = true; t.wcur = None; }
-        self.toast(if was_blank { "빈 조각을 둘로 나눴습니다 (Ctrl+Z 되돌리기)" } else { "둘로 나눴습니다 · 글자 없는 쪽(빈 조각)을 골라 두었습니다: [지우기] 또는 Delete 로 소리째 지웁니다 (Ctrl+Z 되돌리기)" });
+        self.toast(if was_blank { "빈 조각을 둘로 나눴습니다 (Ctrl+Z 되돌리기)" } else { "둘로 나눴습니다 · 글자 없는 쪽(빈 조각)을 골라 두었습니다: [지우기] 또는 Delete 로 소리째 지웁니다 · 말이 이쪽에 있으면 [글자 여기로] 또는 T (Ctrl+Z 되돌리기)" });
+    }
+
+    /// 글자 여기로: 고른 빈 조각에 붙은 글자 조각의 글자를 이 조각으로 옮긴다 (나누기에서 글자가 엉뚱한 쪽에 갔을 때)
+    pub(crate) fn move_text_here(&mut self) {
+        let Some(Some(i)) = self.trim.as_ref().map(|t| t.word) else { self.toast("글자를 옮겨 올 빈 조각을 먼저 눌러 주세요"); return };
+        if i >= self.project.words.len() { return; }
+        let w = &self.project.words[i];
+        if !sermon_shorts::word_trim::blank(w) { self.toast("빈 조각을 골라 주세요: 옆 조각의 글자를 이 조각으로 옮깁니다"); return; }
+        if w.del { self.toast("지운 조각입니다. 먼저 되살려 주세요 (Delete)"); return; }
+        self.stop_solo();
+        if sermon_shorts::word_trim::move_text_here(&mut self.project.words, i).is_none() { self.toast("바로 붙은 글자 조각이 없습니다"); return; }
+        self.cap_buf.clear(); self.word_edit = None;
+        self.commit(); self.recompute();
+        self.refit_trim_range();
+        if let Some(t) = &mut self.trim { t.word = Some(i); t.wfocus = true; }
+        self.toast("글자를 이 조각으로 옮겼습니다 · 자막이 이 소리에 맞춰 나옵니다 (Ctrl+Z 되돌리기)");
     }
 
     /// 고른 조각(단어) 지우기·되살리기: 소리·영상째. 컷은 조각 끝에 바짝 맞춘다
@@ -213,7 +222,7 @@ impl App {
         let open_id = egui::Id::new("word-section-open");
         let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(true);
         let mut toggle = false;
-        let help = "단어 막대 누르기: 고르기 · 고른 단어의 양끝 선 끌기: 시작·끝 옮기기\n회색 취소선 = 지운 말 · 주황 점 = 손으로 고친 단어 · 점선 = 인식 원래 자리\n붙어 있는 단어(틈 0.3초 이하)의 경계는 함께 움직입니다: 끝을 줄이면 다음 단어 시작이 따라와 빈 곳이 생기지 않습니다.\n0.3초보다 긴 쉼을 사이에 둔 이웃은 그대로 두고, 겹칠 때만 밀립니다.\n빈 곳을 만들려면 [나누기]로 빈 조각을 만드세요.\n남긴 말과 지운 말 사이를 고치면 그 자리 컷도 새 경계에 맞춥니다 (지운 말 소리 안으로 넘지 않게).\n[나누기] 파형을 눌러 자를 자리(빨간 선)를 정하면 그 단어를 두 조각으로 나눕니다. 글자는 소리가 큰 쪽에 남고 다른 쪽은 빈 조각이 됩니다.\n[지우기] 고른 조각을 소리째 지우거나 되살립니다.\n[공백 없애기] 단어 막대 사이 빈 곳을 잘라 냅니다 (빈 곳을 눌렀으면 그곳만, 아니면 이 자막 전체).\n단축키: X 나누기 · Delete 지우기/되살리기 · G 공백 없애기\n단축키 (단어를 고른 뒤): ←/→ 1프레임 · Shift 10ms · Alt 1ms · Tab 시작↔끝 · S 무음에 맞추기 · R 원래대로 · Space 단어 듣기 · 1/2 위 칸 손잡이로";
+        let help = "단어 막대 누르기: 고르기 · 고른 단어의 양끝 선 끌기: 시작·끝 옮기기\n회색 취소선 = 지운 말 · 주황 점 = 손으로 고친 단어 · 점선 = 인식 원래 자리\n붙어 있는 단어(틈 0.3초 이하)의 경계는 함께 움직입니다: 끝을 줄이면 다음 단어 시작이 따라와 빈 곳이 생기지 않습니다.\n0.3초보다 긴 쉼을 사이에 둔 이웃은 그대로 두고, 겹칠 때만 밀립니다.\n빈 곳을 만들려면 [나누기]로 빈 조각을 만드세요.\n남긴 말과 지운 말 사이를 고치면 그 자리 컷도 새 경계에 맞춥니다 (지운 말 소리 안으로 넘지 않게).\n[나누기] 파형을 눌러 자를 자리(빨간 선)를 정하면 그 단어를 두 조각으로 나눕니다. 글자는 소리가 큰 쪽에 남고 다른 쪽은 빈 조각이 됩니다.\n[지우기] 고른 조각을 소리째 지우거나 되살립니다.\n[공백 없애기] 단어 막대 사이 빈 곳을 잘라 냅니다 (빈 곳을 눌렀으면 그곳만, 아니면 이 자막 전체).\n단축키: X 나누기 · Delete 지우기/되살리기 · G 공백 없애기 · T 글자 여기로\n단축키 (단어를 고른 뒤): ←/→ 1프레임 · Shift 10ms · Alt 1ms · Tab 시작↔끝 · S 무음에 맞추기 · R 원래대로 · Space 단어 듣기 · 1/2 위 칸 손잡이로";
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(w_full);
             ui.spacing_mut().item_spacing.x = 5.0;
@@ -246,7 +255,7 @@ impl App {
         if toggle { ui.ctx().data_mut(|d| d.insert_temp(open_id, !open)); }
         if !open { return; }
         // 조각 도구: 나누기 · 지우기/되살리기 · 공백 없애기
-        let mut wbtn = [egui::Rect::NOTHING; 3];
+        let mut wbtn = [egui::Rect::NOTHING; 4];
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(w_full);
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -261,13 +270,19 @@ impl App {
                 if style::icon_btn(ui, "rotate-ccw", 17.0, if edited { style::TEXT2 } else { style::BORDER_STRONG }, &tip).clicked() && edited { acts.push(WAct::Reset); }
                 ui.add_space(4.0);
             }
-            let r = style::tool(ui, "scissors", "나누기").on_hover_text("자를 자리(빨간 선)에서 단어를 두 조각으로 나눕니다 (X)\n먼저 아래 파형에서 자를 곳을 누르세요. [단어 듣기] 중에 누르면 지금 들리는 곳에서 나눕니다.\n글자는 소리가 큰 쪽에 남고, 다른 쪽은 빈 조각(소리만)이 됩니다.");
+            let r = style::tool(ui, "scissors", "나누기").on_hover_text("자를 자리(빨간 선)에서 단어를 두 조각으로 나눕니다 (X)\n먼저 아래 파형에서 자를 곳을 누르세요. [단어 듣기] 중에 누르면 지금 들리는 곳에서 나눕니다.\n글자는 그 말이 실제로 든 쪽(인식 원래 자리 안, 아니면 말소리가 더 오래 난 쪽)에 남고, 다른 쪽은 빈 조각(소리만)이 됩니다.\n글자가 엉뚱한 쪽에 가면 빈 조각을 고르고 [글자 여기로] (T).");
             wbtn[0] = r.rect;
             if r.clicked() { acts.push(WAct::Split); }
             let del_now = sel.is_some_and(|i| ws[i].del);
             let r = style::tool(ui, if del_now { "undo-2" } else { "trash-2" }, if del_now { "되살리기" } else { "지우기" }).on_hover_text(if del_now { "고른 조각을 되살립니다 (Delete)" } else { "고른 조각(단어)을 소리·영상째 지웁니다 (Delete) · 컷은 조각 끝에 바짝 맞춥니다" });
             wbtn[1] = r.rect;
             if r.clicked() { acts.push(WAct::Del); }
+            // 빈 조각을 골랐으면: 옆 조각의 글자를 이리로 (나누기에서 글자가 엉뚱한 쪽에 갔을 때)
+            if sel.is_some_and(|i| sermon_shorts::word_trim::blank(&ws[i]) && !ws[i].del) {
+                let r = style::tool(ui, "captions", "글자 여기로").on_hover_text("바로 붙은 조각의 글자(자막)를 고른 빈 조각으로 옮깁니다 (T)\n나누기에서 글자가 말소리가 없는 쪽에 갔을 때 씁니다. 잘리는 곳은 그대로, 자막 나오는 때만 바뀝니다.");
+                wbtn[3] = r.rect;
+                if r.clicked() { acts.push(WAct::Text); }
+            }
             let in_gap = wcur.is_some() && cur_word.is_none();
             let r = style::tool(ui, "fold-horizontal", "공백 없애기").on_hover_text(if in_gap { "누른 자리의 공백(단어 막대 사이 빈 곳)을 잘라 냅니다 (G)" } else { "이 자막 안에서 단어 막대 사이 빈 곳(0.1초 이상)을 모두 잘라 냅니다 (G)\n한 곳만 없애려면 그 빈 곳을 먼저 누르세요. 말 양끝에는 아주 짧은 숨(0.03초)만 남깁니다." });
             wbtn[2] = r.rect;
@@ -347,6 +362,7 @@ impl App {
                 WAct::Split => self.split_word_here(),
                 WAct::Del => self.toggle_word_del(),
                 WAct::Gap => self.cut_gaps_here(),
+                WAct::Text => self.move_text_here(),
             }
         }
     }

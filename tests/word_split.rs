@@ -128,3 +128,119 @@ fn cut_gap_next_to_deleted_word_and_save_reload() {
     assert!(word_trim::blank(&p2.words[1]) && p2.words[1].del);
     assert!(same(&segs(&p2.words, &p2.overrides), &segs(&ws, &ov)));
 }
+
+// ---------------------------------------------------------------- 나눈 뒤 글자가 가는 쪽 (사관님 보고 "단어 나누기 적용이 정확하지 않다")
+// 실제 경우 (261122 설교 '자리에 | 나아가기까지'): '나아가기까지' 시작을 앞 말 꼬리까지 늘려 둔 뒤 진짜 말 시작에서 나누면,
+// 예전에는 소리 크기 합이 큰 앞 조각(앞 말의 큰 꼬리 소리)에 글자가 남아 자막이 엉뚱한 소리에 붙고,
+// 안내대로 빈 조각을 지우면 진짜 '나아가기까지' 소리가 통째로 잘려 나갔다.
+
+const R: f64 = 16000.0;
+/// 0~0.35초 큰 소리(앞 말 꼬리) · 0.35~0.5 거의 무음 · 0.5~1.15 보통 크기 말소리 · 그 뒤 무음
+fn tail_then_word() -> Vec<f32> {
+    (0..(1.3 * R) as usize).map(|k| {
+        let t = k as f64 / R;
+        let a = if t < 0.35 { 0.9 } else if t < 0.5 { 0.005 } else if t < 1.15 { 0.3 } else { 0.002 };
+        (a * (2.0 * std::f64::consts::PI * 220.0 * t).sin()) as f32
+    }).collect()
+}
+fn edited_word() -> Word {
+    // 인식 원래 자리 [0.55, 1.2] · 손으로 시작을 0.0 까지 늘림
+    let mut w = w(0, "나아가기까지", 0.0, 1.2, false);
+    w.extra.insert("sttStart".into(), serde_json::json!(0.55));
+    w.extra.insert("sttEnd".into(), serde_json::json!(1.2));
+    w
+}
+
+#[test]
+fn text_goes_to_the_piece_with_the_word() {
+    let pcm = tail_then_word();
+    let p = Some((pcm.as_slice(), R, 0.0));
+    // 소리 크기 합은 앞 조각이 더 크다 (예전 방식이면 글자가 앞에 남음)
+    let en = |a: f64, b: f64| pcm[(a * R) as usize..(b * R) as usize].iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+    assert!(en(0.0, 0.5) > en(0.5, 1.2));
+    // 손으로 늘린 단어: 인식 원래 자리 안에 든 뒤 조각에
+    assert!(!word_trim::text_first(&edited_word(), 0.5, p));
+    assert!(!word_trim::text_first(&edited_word(), 0.5, None), "소리를 못 읽어도 원래 자리로 정한다");
+    // 고친 적 없는 단어: 말소리가 더 오래 난 뒤 조각에
+    let plain = w(0, "나아가기까지", 0.0, 1.2, false);
+    assert!(!word_trim::text_first(&plain, 0.5, p));
+    let (v1, v2) = word_trim::voiced_split(&pcm, R, 0.0, 0.0, 0.5, 1.2).unwrap();
+    assert!((v1 - 0.35).abs() < 0.03 && (v2 - 0.65).abs() < 0.03, "{v1} {v2}");
+    // 반대로 말이 앞에 있고 뒤가 숨·잡음이면 앞 조각에 (pcm 시작이 단어보다 앞이어도 시각을 맞춰 읽는다)
+    let pad: Vec<f32> = std::iter::repeat_n(0.0f32, (0.25 * R) as usize).chain(pcm.iter().copied()).collect();
+    let late = w(0, "자리에", 0.25 + 0.5, 0.25 + 1.3, false);
+    assert!(word_trim::text_first(&late, 0.25 + 1.15, Some((pad.as_slice(), R, -0.0))));
+    // 소리가 없고 고친 적도 없으면 긴 쪽
+    let silent = vec![0f32; (1.3 * R) as usize];
+    assert!(word_trim::text_first(&plain, 0.8, Some((silent.as_slice(), R, 0.0))));
+}
+
+#[test]
+fn split_keeps_stt_memo_sane_and_line_break_and_merges_with_text() {
+    // 앞 말 '자리에' + 늘린 '나아가기까지'(줄 바꿈) + '서로에게' — 마지막 단어에 손으로 합친 줄 기록 (나아가기까지~서로에게)
+    let mut mid = edited_word();
+    mid.id = 1; mid.start = 10.0; mid.end = 11.2;
+    mid.extra.insert("sttStart".into(), serde_json::json!(10.55)); mid.extra.insert("sttEnd".into(), serde_json::json!(11.2));
+    let mut ws = vec![w(0, "자리에", 9.4, 10.0, false), mid, w(2, "서로에게", 11.5, 12.0, false)];
+    ws[1].br = true;
+    ws[2].caption_merges = Some(vec![CaptionMerge { start_id: 1, start_offset: Some(0.0), end_id: 2, end_offset: None }]);
+    let lines0: Vec<String> = edl::build_lines(&ws, &edl::build_segments(&ws, &st(), &Overrides::new(), Some(100.0), None), &st()).iter().map(|l| l.text.clone()).collect();
+    let (mut ov, mut order) = (Overrides::new(), None);
+    let tf = word_trim::text_first(&ws[1], 10.5, None);
+    assert!(!tf);
+    word_trim::split(&mut ws, &mut ov, &mut order, 1, 10.5, tf).unwrap();
+    // 앞 빈 조각 [10.0,10.5] 은 인식 원래 자리 밖: 원래 값이 뒤집히지 않고 '고친 적 없음'
+    assert!(word_trim::blank(&ws[1]) && !word_trim::edited(&ws[1]), "{:?}", word_trim::original(&ws[1]));
+    assert_eq!(word_trim::original(&ws[2]), (10.5, 11.2));
+    // 손으로 합친 줄은 글자 조각(2)을 가리킨다 → 자막 줄이 그대로
+    let m = &ws[3].caption_merges.as_ref().unwrap()[0];
+    assert_eq!((m.start_id, m.end_id), (2, 3));
+    let sg = edl::build_segments(&ws, &st(), &ov, Some(100.0), None);
+    let lines1: Vec<String> = edl::build_lines(&ws, &sg, &st()).iter().map(|l| l.text.clone()).collect();
+    assert_eq!(lines1, lines0);
+    // 빈 앞 조각을 지우면 진짜 말소리 [10.5, 11.2] 는 남는다
+    word_trim::set_del(&mut ws, &mut ov, &st(), 1, true);
+    let sg = edl::build_segments(&ws, &st(), &ov, Some(100.0), None);
+    let kept = |a: f64, b: f64| sg.iter().map(|s| (s.end.min(b) - s.start.max(a)).max(0.0)).sum::<f64>();
+    assert!(near(kept(10.5, 11.2), 0.7) && kept(10.0, 10.5) < 1e-9, "{sg:?}");
+
+    // 글자를 앞 조각에 두는 나누기: 줄 바꿈이 글자 조각에 남는다 (빈 뒤 조각에 가면 줄 바꿈이 사라졌다)
+    let mut ws2 = vec![w(0, "가", 1.0, 1.5, false), w(1, "나", 1.5, 2.5, false), w(2, "다", 2.6, 3.0, false)];
+    ws2[1].br = true;
+    let lines0: Vec<String> = edl::build_lines(&ws2, &edl::build_segments(&ws2, &st(), &Overrides::new(), Some(100.0), None), &st()).iter().map(|l| l.text.clone()).collect();
+    assert_eq!(lines0, vec!["가 나", "다"]);
+    let (mut ov2, mut o2) = (Overrides::new(), None);
+    word_trim::split(&mut ws2, &mut ov2, &mut o2, 1, 2.0, true).unwrap();
+    assert!(ws2[1].br && !ws2[2].br);
+    let lines1: Vec<String> = edl::build_lines(&ws2, &edl::build_segments(&ws2, &st(), &ov2, Some(100.0), None), &st()).iter().map(|l| l.text.clone()).collect();
+    assert_eq!(lines1, lines0);
+}
+
+#[test]
+fn move_text_to_blank_piece() {
+    // 글자가 엉뚱한 앞 조각에 간 경우를 [글자 여기로] 로 고친다
+    let (mut ws, mut ov, mut order) = (four(), Overrides::new(), None);
+    ws[1].br = true;
+    ws[3].caption_merges = Some(vec![CaptionMerge { start_id: 1, start_offset: Some(0.0), end_id: 3, end_offset: None }]);
+    word_trim::split(&mut ws, &mut ov, &mut order, 1, 2.4, true).unwrap();
+    assert!(ws[1].text == "그래서" && word_trim::blank(&ws[2]));
+    let segs0 = segs(&ws, &ov);
+    assert_eq!(word_trim::move_text_here(&mut ws, 2), Some(1));
+    assert!(word_trim::blank(&ws[1]) && word_trim::joins_next(&ws[1]) && !ws[1].br);
+    assert!(ws[2].text == "그래서" && ws[2].stt_text.as_deref() == Some("그래서") && ws[2].br && !word_trim::joins_next(&ws[2]));
+    let m = &ws[4].caption_merges.as_ref().unwrap()[0];
+    assert_eq!((m.start_id, m.end_id), (2, 4));
+    // 잘리는 곳은 그대로, 자막은 글자 조각 시각에
+    assert!(same(&segs(&ws, &ov), &segs0));
+    let sg = edl::build_segments(&ws, &st(), &ov, Some(100.0), None);
+    let lines = edl::build_lines(&ws, &sg, &st());
+    let l = lines.iter().find(|l| l.text.contains("그래서")).unwrap();
+    assert!(l.parts.iter().any(|p| p.id == 2));
+    // 다시 누르면 되돌아간다 (빈 조각 1 을 고르고)
+    assert_eq!(word_trim::move_text_here(&mut ws, 1), Some(2));
+    assert!(ws[1].text == "그래서" && word_trim::blank(&ws[2]) && !word_trim::joins_next(&ws[2]) && ws[1].br);
+    // 글자 조각·지운 조각·떨어진 조각에서는 아무 일도 없다
+    assert_eq!(word_trim::move_text_here(&mut ws, 1), None);
+    word_trim::set_del(&mut ws, &mut ov, &st(), 2, true);
+    assert_eq!(word_trim::move_text_here(&mut ws, 2), None);
+}

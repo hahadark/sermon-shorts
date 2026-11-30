@@ -487,6 +487,109 @@ impl App {
                 self.unsaved = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9;
             }
+            // 나누기 글자 쪽 (실제 설교로 재현): SS_TEST_SPLIT_AT 초가 든 단어의 칸을 열고 파형의 그 자리를 눌러 X → 글자가 간 조각 · 빈 조각 Delete → 저장·SRT.
+            // SS_TEST_SPLIT_WANT=first|second 면 글자가 그 조각에 가야 통과
+            ("splitside", 0) if t.t0.elapsed().as_secs_f64() > 3.0 => {
+                let at: f64 = std::env::var("SS_TEST_SPLIT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::NAN);
+                let ws = &self.project.words;
+                let k = (0..ws.len()).find(|&k| ws[k].timed() && !ws[k].del && ws[k].start < at && ws[k].end > at);
+                let b = k.and_then(|k| self.blocks.iter().find(|b| b.line.is_some() && k >= b.from && k < b.to).cloned());
+                let (Some(k), Some(b)) = (k, b) else { if let Some(p) = &t.report { let _ = std::fs::write(p, json!({ "pass": false, "why": "그 시각의 남긴 단어·자막 칸이 없음" }).to_string()); } ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9; return self.test = Some(test); };
+                let li = (b.from..b.to).rev().find(|&j| !self.project.words[j].del).unwrap();
+                self.open_fine(b.from, li);
+                let w = &self.project.words[k];
+                self.test_words = json!({ "at": at, "k": k, "word": [w.text, w.start, w.end, sermon_shorts::word_trim::original(w)], "n0": self.project.words.len() }).to_string();
+                t.step = 1; t.t0 = Instant::now();
+            }
+            ("splitside", 1) if self.trim.as_ref().is_some_and(|x| x.wpcm.is_some() && !x.wrects.is_empty()) && t.t0.elapsed().as_secs_f64() > 1.0 => {
+                let info: Value = serde_json::from_str(&self.test_words).unwrap();
+                let at = info["at"].as_f64().unwrap();
+                let (r, (v0, v1)) = { let tr = self.trim.as_ref().unwrap(); (tr.wstrip, tr.wview) };
+                if self.t_stable("splitside", Some(r)).is_none() { return self.test = Some(test); }
+                let x = r.left() + (((at - v0) / (v1 - v0)) as f32) * r.width();
+                self.t_click(egui::pos2(x, r.center().y + 14.0), egui::Modifiers::NONE);
+                t.step = 2; t.t0 = Instant::now();
+            }
+            ("splitside", 2) if self.test_input.is_empty() && t.t0.elapsed().as_secs_f64() > 0.5 => {
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap();
+                info["cursor"] = json!(self.trim.as_ref().and_then(|x| x.wcur));
+                self.test_words = info.to_string();
+                shot(ctx, std::env::var("SS_SHOT1").ok().map(PathBuf::from), false);
+                self.t_key(egui::Key::X, egui::Modifiers::NONE);
+                t.step = 3; t.t0 = Instant::now();
+            }
+            ("splitside", 3) if self.test_input.is_empty() && t.t0.elapsed().as_secs_f64() > 0.8 => {
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap();
+                if self.dirty { self.recompute(); }
+                let k = info["k"].as_u64().unwrap() as usize;
+                let ws = &self.project.words;
+                let ok_n = ws.len() == info["n0"].as_u64().unwrap() as usize + 1;
+                let (a, b) = (&ws[k], &ws[(k + 1).min(ws.len() - 1)]);
+                let side = if !sermon_shorts::word_trim::blank(a) { "first" } else { "second" };
+                info["split"] = json!({ "ok": ok_n, "side": side, "pieces": [[a.text, a.start, a.end, sermon_shorts::word_trim::original(a)], [b.text, b.start, b.end, sermon_shorts::word_trim::original(b)]], "selected": self.trim.as_ref().and_then(|x| x.word) });
+                info["lines"] = json!(self.lines.iter().filter(|l| l.words.contains(&(k as i64)) || l.words.contains(&(k as i64 + 1))).map(|l| json!([l.text, l.out_start, l.out_end])).collect::<Vec<_>>());
+                self.test_words = info.to_string();
+                shot(ctx, std::env::var("SS_SHOT2").ok().map(PathBuf::from), false);
+                t.step = 31; t.t0 = Instant::now();
+            }
+            // (화면이 찍힌 뒤) SS_TEST_SPLIT_T=1 이면 [글자 여기로](T) 로 글자를 빈 조각에 옮겨 본 뒤 되돌리고, 골라 둔 빈 조각을 Delete 로 지운다 (안내대로)
+            ("splitside", 31) if t.t0.elapsed().as_secs_f64() > 0.8 => {
+                if std::env::var("SS_TEST_SPLIT_T").is_ok_and(|v| v == "1") {
+                    let mut info: Value = serde_json::from_str(&self.test_words).unwrap();
+                    info["tButton"] = json!(self.trim.as_ref().map(|x| x.wbtn[3].is_positive()));
+                    self.test_words = info.to_string();
+                    self.t_key(egui::Key::T, egui::Modifiers::NONE);
+                    t.step = 32; t.t0 = Instant::now();
+                } else {
+                    self.t_key(egui::Key::Delete, egui::Modifiers::NONE);
+                    t.step = 4; t.t0 = Instant::now();
+                }
+            }
+            ("splitside", 32) if self.test_input.is_empty() && t.t0.elapsed().as_secs_f64() > 0.8 => {
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap();
+                if self.dirty { self.recompute(); }
+                let k = info["k"].as_u64().unwrap() as usize;
+                let ws = &self.project.words;
+                info["moved"] = json!([[ws[k].text, ws[k].start, ws[k].end], [ws[k + 1].text, ws[k + 1].start, ws[k + 1].end]]);
+                info["movedLines"] = json!(self.lines.iter().filter(|l| l.words.contains(&(k as i64)) || l.words.contains(&(k as i64 + 1))).map(|l| json!([l.text, l.out_start, l.out_end])).collect::<Vec<_>>());
+                self.test_words = info.to_string();
+                shot(ctx, std::env::var("SS_SHOT4").ok().map(PathBuf::from), false);
+                t.step = 33; t.t0 = Instant::now();
+            }
+            ("splitside", 33) if t.t0.elapsed().as_secs_f64() > 0.8 => {
+                // 되돌리고 (글자 원래 쪽으로) 빈 조각 지우기
+                self.t_key(egui::Key::Z, egui::Modifiers::COMMAND);
+                t.step = 34; t.t0 = Instant::now();
+            }
+            ("splitside", 34) if self.test_input.is_empty() && t.t0.elapsed().as_secs_f64() > 0.6 => {
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap();
+                let k = info["k"].as_u64().unwrap() as usize;
+                info["undoMove"] = json!(self.project.words.get(k + 1).map(|w| w.text.clone()));
+                self.test_words = info.to_string();
+                if let Some(tr) = &mut self.trim { tr.word = Some(k); tr.wfocus = true; }
+                self.t_key(egui::Key::Delete, egui::Modifiers::NONE);
+                t.step = 4; t.t0 = Instant::now();
+            }
+            ("splitside", 4) if self.test_input.is_empty() && t.t0.elapsed().as_secs_f64() > 0.8 => {
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap();
+                if self.dirty { self.recompute(); }
+                let k = info["k"].as_u64().unwrap() as usize;
+                let ws = &self.project.words;
+                let pieces: Vec<Value> = (k..=(k + 1).min(ws.len() - 1)).map(|j| { let w = &ws[j]; let kept: f64 = self.segs.iter().map(|s| (s.end.min(w.end) - s.start.max(w.start)).max(0.0)).sum(); json!([w.text, w.start, w.end, w.del, kept]) }).collect();
+                info["afterDelete"] = json!(pieces);
+                info["lines2"] = json!(self.lines.iter().filter(|l| l.words.contains(&(k as i64)) || l.words.contains(&(k as i64 + 1))).map(|l| json!([l.text, l.out_start, l.out_end])).collect::<Vec<_>>());
+                shot(ctx, std::env::var("SS_SHOT3").ok().map(PathBuf::from), false);
+                if let Some(rep) = &t.report {
+                    let sp = std::path::Path::new(rep).with_extension("sshorts");
+                    self.project_path = Some(sp.clone()); self.save_project(false);
+                    let _ = std::fs::write(std::path::Path::new(rep).with_extension("srt"), edl::to_srt(&self.lines));
+                }
+                let want = std::env::var("SS_TEST_SPLIT_WANT").ok();
+                info["pass"] = json!(info["split"]["ok"].as_bool() == Some(true) && want.as_deref().is_none_or(|w| info["split"]["side"].as_str() == Some(w)));
+                if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&info).unwrap()); }
+                t.step = 5; t.t0 = Instant::now();
+            }
+            ("splitside", 5) if t.t0.elapsed().as_secs_f64() > 0.8 => { self.unsaved = false; ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9; }
             // 단어별 조정의 조각 도구: 파형을 눌러 자를 자리 → [나누기] → [지우기] → 되돌리기·다시 하기 → 빈 곳 누르고 [공백 없애기] → 저장·다시 열기
             ("wordsplit", 0) if t.t0.elapsed().as_secs_f64() > 3.0 => {
                 let b = self.blocks.iter().filter(|b| b.line.is_some()).nth(2).cloned().unwrap();

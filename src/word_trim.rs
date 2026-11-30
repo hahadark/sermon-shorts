@@ -145,6 +145,85 @@ pub const MIN_GAP: f64 = 0.04;
 /// 공백을 없앨 때 말 양끝에 남기는 숨 (초). 공백이 짧으면 그 1/4 까지만
 pub const GAP_KEEP: f64 = 0.03;
 
+/// 말소리로 보는 10ms 창: 그 단어 안 가장 큰 창의 이만큼 이상
+const VOICE_REL: f64 = 0.15;
+
+/// 단어 [w.start, w.end] 를 t 에서 나눌 때 앞·뒤 조각에서 말소리가 난 시간 (초).
+/// pcm: 원본 시각 pcm_t0 부터의 소리 (rate Hz). 소리가 없거나 못 읽으면 None
+pub fn voiced_split(pcm: &[f32], rate: f64, pcm_t0: f64, start: f64, t: f64, end: f64) -> Option<(f64, f64)> {
+    if rate.is_nan() || rate <= 0.0 || start.is_nan() || end.is_nan() || end <= start { return None; }
+    let fl = ((rate * 0.01).round() as usize).max(1);
+    let idx = |x: f64| -> usize { (((x - pcm_t0) * rate).max(0.0) as usize).min(pcm.len()) };
+    let (a, b) = (idx(start), idx(end));
+    let mut frames: Vec<(f64, f64)> = vec![];
+    let mut k = a;
+    while k + fl <= b {
+        let e = pcm[k..k + fl].iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / fl as f64;
+        frames.push((t0_of(k, fl, rate, pcm_t0), e.sqrt()));
+        k += fl;
+    }
+    let peak = frames.iter().fold(0.0f64, |m, f| m.max(f.1));
+    if peak < 1e-4 { return None; }
+    let (mut v1, mut v2) = (0.0, 0.0);
+    for (c, r) in frames { if r >= peak * VOICE_REL { if c < t { v1 += 0.01; } else { v2 += 0.01; } } }
+    Some((v1, v2))
+}
+/// 창 가운데의 원본 시각
+fn t0_of(k: usize, fl: usize, rate: f64, t0: f64) -> f64 { t0 + (k as f64 + fl as f64 / 2.0) / rate }
+
+/// 단어 w 를 t 에서 나눌 때 글자를 앞 조각에 둘지 (false 면 뒤 조각).
+/// 1) 손으로 고친 단어면 인식 원래 자리(sttStart~sttEnd) 안에 대부분 든 쪽: 원래 자리 밖으로 늘린 쪽은 대개 이웃 말 꼬리나 쉼이다
+/// 2) 아니면 말소리가 난 시간이 긴 쪽 (소리 크기 합으로 견주면 짧고 큰 소리 — 이웃 말 꼬리·기침 — 쪽으로 끌려간다)
+/// 3) 소리를 못 읽었으면 긴 쪽
+pub fn text_first(w: &Word, t: f64, pcm: Option<(&[f32], f64, f64)>) -> bool {
+    let (ws, we) = (w.start, w.end);
+    if edited(w) {
+        let (os, oe) = original(w);
+        let inside = |a: f64, b: f64| (b.min(oe) - a.max(os)).max(0.0) / (b - a).max(1e-9);
+        let (f1, f2) = (inside(ws, t), inside(t, we));
+        if f1 >= 0.5 && f2 < 0.5 { return true; }
+        if f2 >= 0.5 && f1 < 0.5 { return false; }
+    }
+    if let Some((v1, v2)) = pcm.and_then(|(p, rate, t0)| voiced_split(p, rate, t0, ws, t, we)) && (v1 - v2).abs() > 0.015 { return v1 > v2; }
+    t - ws >= we - t
+}
+
+/// 나눈 두 조각의 글자를 바꾼다: 빈 조각 i 에 바로 붙은 글자 조각의 글자(줄 바꿈·손으로 나눈 자리 포함)를 i 로 옮긴다.
+/// 글자가 엉뚱한 조각에 갔을 때 고치는 것. 구간(컷)은 그대로, 자막 시각만 바뀐다. 글자를 내준 조각 번호를 돌려준다
+pub fn move_text_here(words: &mut [Word], i: usize) -> Option<usize> {
+    if i >= words.len() || !blank(&words[i]) || !words[i].timed() || words[i].del { return None; }
+    let ok = |j: usize, words: &[Word]| -> bool {
+        let (w, b) = (&words[j], &words[i]);
+        !blank(w) && w.timed() && !w.del && if j < i { (b.start - w.end).abs() <= TOUCH } else { (w.start - b.end).abs() <= TOUCH }
+    };
+    let prev = i.checked_sub(1).filter(|&j| ok(j, words));
+    let next = Some(i + 1).filter(|&j| j < words.len() && ok(j, words));
+    // 빈 조각이 뒤 말에 딸린 것이면 (앞부분을 잘라 낸 조각) 뒤 조각이 형제
+    let j = if joins_next(&words[i]) { next.or(prev) } else { prev.or(next) }?;
+    let (from_id, to_id) = (words[j].id, words[i].id);
+    let src = words[j].clone();
+    {
+        let d = &mut words[i];
+        d.text = src.text.clone(); d.stt_text = src.stt_text.clone(); d.caption_splits = src.caption_splits.clone();
+        d.br = src.br || d.br;
+        match src.extra.get("_oldText") { Some(v) => { d.extra.insert("_oldText".into(), v.clone()); } None => { d.extra.remove("_oldText"); } }
+        d.extra.remove("joinNext");
+    }
+    {
+        let s = &mut words[j];
+        s.text = String::new(); s.stt_text = Some(String::new()); s.caption_splits = None; s.br = false; s.extra.remove("_oldText");
+        if j < i { s.extra.insert("joinNext".into(), serde_json::json!(true)); } else { s.extra.remove("joinNext"); }
+    }
+    // 손으로 합친 자막 기록이 글자를 따라가게
+    for w in words.iter_mut() {
+        for m in w.caption_merges.iter_mut().flatten() {
+            if m.start_id == from_id { m.start_id = to_id; }
+            if m.end_id == from_id { m.end_id = to_id; }
+        }
+    }
+    Some(j)
+}
+
 /// 단어 i 를 원본 시각 t 에서 둘로 나눈다. 글자는 한쪽에만 남고 (text_first = 앞 조각) 다른 쪽은 빈 조각이 된다.
 /// 단어 번호(id)를 0부터 다시 매기고 미세 조정 값·출력 순서·손으로 합친 자막 기록의 번호를 같이 옮긴다.
 /// 예전 번호 → 새 번호 표를 돌려준다 (새로 생긴 조각은 i + 1 번째).
@@ -152,21 +231,28 @@ pub fn split(words: &mut Vec<Word>, ov: &mut Overrides, order: &mut Option<Vec<i
     if i >= words.len() || !words[i].timed() || !t.is_finite() { return None; }
     if t < words[i].start + MIN_LEN - EPS || t > words[i].end - MIN_LEN + EPS { return None; }
     let old_id = words[i].id;
+    let (os, oe) = original(&words[i]);
+    let was_blank = blank(&words[i]);
+    let br = words[i].br;
     let mut second = words[i].clone();
     {
         let first = &mut words[i];
         first.end = t;
-        first.br = false;
+        // 줄 바꿈(이 말 뒤에서 자막 줄을 바꿈)은 글자 있는 조각에 (빈 조각은 자막 줄에 들지 않아 표시가 사라진다)
+        first.br = br && text_first && !was_blank;
         first.extra.remove("sttEnd");
+        // 인식 원래 자리가 통째로 뒤 조각에 있으면 앞 조각은 '고친 적 없음'으로 (원래 값이 뒤집히지 않게)
+        if os > t - MIN_LEN { first.extra.remove("sttStart"); }
     }
     second.id = -1;
     second.start = t;
+    second.br = br && !(text_first && !was_blank);
     second.cut_before = false;
     second.caption_merges = None;
     for k in ["sttStart", "fineCut", "gapCut"] { second.extra.remove(k); }
+    if oe < t + MIN_LEN { second.extra.remove("sttEnd"); }
     let empty = |w: &mut Word| { w.text = String::new(); w.stt_text = Some(String::new()); w.caption_splits = None; w.extra.remove("_oldText"); };
     // 빈 조각이 어느 쪽 말에 딸린 것인지 (자막 칸을 묶을 때): 앞 조각이 비면 뒤 말 쪽(joinNext)
-    let was_blank = blank(&words[i]);
     if text_first { empty(&mut second); } else { empty(&mut words[i]); }
     if !was_blank { second.extra.remove("joinNext"); if text_first { words[i].extra.remove("joinNext"); } else { words[i].extra.insert("joinNext".into(), serde_json::json!(true)); } }
     for w in [&mut words[i], &mut second] { tidy_memo(w); }
@@ -183,8 +269,14 @@ pub fn split(words: &mut Vec<Word>, ov: &mut Overrides, order: &mut Option<Vec<i
     }
     *ov = nov;
     if let Some(o) = order.as_mut() { for x in o.iter_mut() { if let Some(n) = map.get(x) { *x = *n; } } }
+    // 손으로 합친 자막 기록은 글자를 따라간다 (글자가 뒤 조각에 가면 뒤 조각 번호로: 앞 빈 조각은 자막 줄에 없어 합친 것이 풀려 버린다)
+    let text_at = if text_first || was_blank { i as i64 } else { i as i64 + 1 };
+    let cm = |id: i64| if id == old_id { Some(text_at) } else { map.get(&id).copied() };
     for w in words.iter_mut() {
-        if let Some(ms) = w.caption_merges.as_mut() { for m in ms.iter_mut() { if let Some(n) = map.get(&m.start_id) { m.start_id = *n; } if let Some(n) = map.get(&m.end_id) { m.end_id = *n; } } }
+        for m in w.caption_merges.iter_mut().flatten() {
+            if let Some(n) = cm(m.start_id) { m.start_id = n; }
+            if let Some(n) = cm(m.end_id) { m.end_id = n; }
+        }
     }
     Some(map)
 }
