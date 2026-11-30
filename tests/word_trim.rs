@@ -11,10 +11,10 @@ fn same(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool { a.len() == b.len() && a.it
 fn three() -> Vec<Word> { vec![w(0, "가", 1.0, 1.5, false), w(1, "음", 1.5, 2.0, true), w(2, "나", 2.0, 2.5, false)] }
 
 #[test]
-fn baseline_pads_into_deleted_word() {
+fn baseline_pad_stops_at_deleted_word() {
     let ws = three();
-    // 원래는 여유 때문에 지운 말 앞 0.15초·뒤 0.1초가 남는다
-    assert!(same(&segs(&ws, &Overrides::new()), &[(0.9, 1.65), (1.9, 2.65)]));
+    // 여유는 주되 맞닿은 지운 말 소리 안으로는 넘지 않는다 (예전: 지운 말 앞 0.15초·뒤 0.1초가 남았다)
+    assert!(same(&segs(&ws, &Overrides::new()), &[(0.9, 1.5), (2.0, 2.65)]), "{:?}", segs(&ws, &Overrides::new()));
 }
 
 #[test]
@@ -24,7 +24,7 @@ fn deleted_word_start_earlier_cuts_previous_segment() {
     let v = word_trim::set_edge(&mut ws, &mut ov, &st(), 1, 'S', 1.3);
     assert!(near(v, 1.3));
     assert!(near(ws[1].start, 1.3) && near(ws[0].end, 1.3), "겹치지 않게 앞 단어 끝을 밀어야 함");
-    assert!(same(&segs(&ws, &ov), &[(0.9, 1.3), (1.9, 2.65)]), "{:?}", segs(&ws, &ov));
+    assert!(same(&segs(&ws, &ov), &[(0.9, 1.3), (2.0, 2.65)]), "{:?}", segs(&ws, &ov));
     // 인식 원래 값은 남아 있다
     assert_eq!(word_trim::original(&ws[1]), (1.5, 2.0));
     assert_eq!(word_trim::original(&ws[0]), (1.0, 1.5));
@@ -36,11 +36,11 @@ fn deleted_word_end_later_moves_next_segment_start() {
     let (mut ws, mut ov) = (three(), Overrides::new());
     word_trim::set_edge(&mut ws, &mut ov, &st(), 1, 'E', 2.2);
     assert!(near(ws[2].start, 2.2));
-    assert!(same(&segs(&ws, &ov), &[(0.9, 1.65), (2.2, 2.65)]), "{:?}", segs(&ws, &ov));
+    assert!(same(&segs(&ws, &ov), &[(0.9, 1.5), (2.2, 2.65)]), "{:?}", segs(&ws, &ov));
     // 다시 조금 앞으로 (끄는 중처럼 여러 번): 구간이 따라온다
     word_trim::set_edge(&mut ws, &mut ov, &st(), 1, 'E', 2.1);
     assert!(near(ws[1].end, 2.1) && near(ws[2].start, 2.1), "맞닿은 이웃은 같이 따라와 빈 곳이 생기지 않음");
-    assert!(same(&segs(&ws, &ov), &[(0.9, 1.65), (2.1, 2.65)]), "{:?}", segs(&ws, &ov));
+    assert!(same(&segs(&ws, &ov), &[(0.9, 1.5), (2.1, 2.65)]), "{:?}", segs(&ws, &ov));
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn kept_word_end_later_is_not_cut_and_stops_at_deleted_word() {
     // 남긴 말 끝이 잘림: 끝을 1.7초로 늘리면 지운 말 시작을 밀고, 구간은 정확히 1.7초까지
     word_trim::set_edge(&mut ws, &mut ov, &st(), 0, 'E', 1.7);
     assert!(near(ws[0].end, 1.7) && near(ws[1].start, 1.7));
-    assert!(same(&segs(&ws, &ov), &[(0.9, 1.7), (1.9, 2.65)]), "{:?}", segs(&ws, &ov));
+    assert!(same(&segs(&ws, &ov), &[(0.9, 1.7), (2.0, 2.65)]), "{:?}", segs(&ws, &ov));
     // 남긴 말 시작이 잘림: 다음 남긴 말 시작을 1.8초로 당기면 지운 말 끝을 밀고 구간도 1.8초부터
     word_trim::set_edge(&mut ws, &mut ov, &st(), 2, 'S', 1.8);
     assert!(near(ws[1].end, 1.8));

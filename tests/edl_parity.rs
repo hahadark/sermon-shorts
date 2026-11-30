@@ -9,6 +9,7 @@ fn close(a: f64, b: f64, what: &str) { assert!((a - b).abs() < 1e-9, "{what}: ru
 #[test]
 fn segments_lines_srt_match_js() {
     let all = fx();
+    let (mut exact, mut diverged) = (0, vec![]);
     for c in all["cases"].as_array().unwrap() {
         let name = c["name"].as_str().unwrap();
         let words: Vec<Word> = serde_json::from_value(c["words"].clone()).unwrap();
@@ -17,6 +18,14 @@ fn segments_lines_srt_match_js() {
         let order: Option<Vec<i64>> = serde_json::from_value(c["order"].clone()).unwrap();
         let segs = edl::build_segments(&words, &s, &ov, Some(f(&c["duration"])), order.as_deref());
         let js = c["segs"].as_array().unwrap();
+        let rp: Vec<(f64, f64)> = segs.iter().map(|s| (s.start, s.end)).collect();
+        let jp: Vec<(f64, f64)> = js.iter().map(|j| (f(&j["start"]), f(&j["end"]))).collect();
+        if rp.len() != jp.len() || rp.iter().zip(&jp).any(|(a, b)| (a.0 - b.0).abs() > 1e-9 || (a.1 - b.1).abs() > 1e-9) {
+            only_deleted_audio_removed(name, &words, &rp, &jp);
+            diverged.push(name.to_string());
+            continue;
+        }
+        exact += 1;
         assert_eq!(segs.len(), js.len(), "{name}: 구간 수");
         for (r, j) in segs.iter().zip(js) {
             close(r.start, f(&j["start"]), &format!("{name} 구간 시작"));
@@ -47,7 +56,28 @@ fn segments_lines_srt_match_js() {
             match (edl::out_to_src(&segs, t), p["back"].as_object()) { (Some((i, x)), Some(o)) => { assert_eq!(i as i64, o["segIndex"].as_i64().unwrap()); close(x, f(&o["t"]), name) }, (a, b) => assert_eq!(a.is_some(), b.is_some(), "{name} outToSrc {t}") }
         }
     }
+    eprintln!("JS 와 같은 경우 {exact}개, 지운 말 옆이라 일부러 다른 경우 {diverged:?}");
+    assert!(exact >= 3, "JS 와 그대로 견줄 경우가 남아 있어야 함 ({exact})");
 }
+
+/// 이 판은 일부러 Electron 과 다르다 (2026-11-30): 지운 말 옆 자동 여유는 지운 말 소리 앞에서 멈춘다 (tests/deleted_pad.rs).
+/// 그 자리에서만 달라야 한다: 구간이 JS 구간 안에 들고, JS 보다 줄어든 곳은 모두 지운 말 소리다
+fn only_deleted_audio_removed(name: &str, words: &[Word], rust: &[(f64, f64)], js: &[(f64, f64)]) {
+    for r in rust { assert!(js.iter().any(|j| r.0 >= j.0 - 1e-9 && r.1 <= j.1 + 1e-9), "{name}: 구간 {r:?} 가 JS 구간 밖으로 나감"); }
+    let dels: Vec<(f64, f64)> = words.iter().filter(|w| w.del && w.timed()).map(|w| (w.start, w.end)).collect();
+    let in_del = |a: f64, b: f64| dels.iter().any(|d| a >= d.0 - 1e-9 && b <= d.1 + 1e-9);
+    for j in js {
+        // JS 구간에서 Rust 구간을 뺀 나머지
+        let mut cut: Vec<(f64, f64)> = rust.iter().filter(|r| r.1 > j.0 && r.0 < j.1).map(|r| (r.0.max(j.0), r.1.min(j.1))).collect();
+        cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut at = j.0;
+        for (a, b) in cut.iter().copied().chain([(j.1, j.1)]) {
+            if a > at + 1e-9 { assert!(in_del(at, a), "{name}: JS 에 있던 [{at:.3},{a:.3}] 이 빠졌는데 지운 말 소리가 아님"); }
+            at = at.max(b);
+        }
+    }
+}
+
 
 #[test]
 fn move_range_and_pieces_match_js() {

@@ -84,15 +84,16 @@ impl App {
     /// 컷 미세 조정 열기 (앞 구간 끝 단어 idx_a, 뒤 구간 첫 단어 idx_b)
     pub(crate) fn open_cut(&mut self, idx_a: usize, idx_b: usize) { self.player.stop(); self.start_trim(false, idx_a, idx_b); }
 
-    /// 손잡이의 자동 위치 (미세 조정 값이 없을 때 구간이 실제로 잘리는 곳)
+    /// 손잡이의 자동 위치 (미세 조정 값이 없을 때 구간이 실제로 잘리는 곳: edl::build_segments 와 같은 auto_start·auto_end)
     pub(crate) fn centers(&self, range: bool, idx_a: usize, idx_b: usize) -> (f64, f64) {
         let st = &self.project.settings;
         if range {
             let (a, b) = (idx_b, idx_a);
-            let cb = if self.joined_before(a) { self.boundary(a - 1, a) } else { (self.project.words[a].start - st.pad_before).max(0.0) };
-            let ca = if self.joined_after(b) { self.boundary(b, b + 1) } else { self.project.words[b].end + st.pad_after };
+            let ws = &self.project.words;
+            let cb = if self.joined_before(a) { self.boundary(a - 1, a) } else { edl::auto_start(ws, a, ws[a].start, st.pad_before).max(0.0) };
+            let ca = if self.joined_after(b) { self.boundary(b, b + 1) } else { edl::auto_end(ws, b, ws[b].end, st.pad_after) };
             (ca, cb)
-        } else { (self.project.words[idx_a].end + st.pad_after, self.project.words[idx_b].start - st.pad_before) }
+        } else { let ws = &self.project.words; (edl::auto_end(ws, idx_a, ws[idx_a].end, st.pad_after), edl::auto_start(ws, idx_b, ws[idx_b].start, st.pad_before)) }
     }
 
     /// 단어별 조정에 보일 단어 범위와 시각 범위: 칸의 단어들 + 1.2초 안의 앞뒤 이웃 (지운 말 포함) 3개까지

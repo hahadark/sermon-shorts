@@ -463,9 +463,16 @@ impl App {
 
     // ---------------- 계산 ----------------
     pub fn max_chars(&self) -> usize { self.project.settings.max_line_chars.unwrap_or(14.0).max(1.0) as usize }
+    /// 미리보기·파형·자막 시각·내보내기가 모두 쓰는 구간 목록: 편집 계산(build_segments) 뒤 원본 프레임 경계에 안쪽으로 맞춘 것
+    /// (내보내기 export::run 이 다시 맞춰도 그대로라 미리보기와 내보내기가 같은 구간을 자른다)
+    pub fn final_segments(&self, words: &[sermon_shorts::model::Word], st: &sermon_shorts::model::EditSettings, ov: &sermon_shorts::model::Overrides, order: Option<&[i64]>) -> Vec<edl::Segment> {
+        let raw = edl::build_segments(words, st, ov, Some(self.player.probe.duration), order);
+        match sermon_shorts::export::grid_of(&self.player.probe) { Some(g) => sermon_shorts::export::frame_align(&raw, &[], g).0, None => raw }
+    }
     pub fn recompute(&mut self) {
         let p = &self.project;
-        self.segs = edl::build_segments(&p.words, &p.settings, &p.overrides, Some(self.player.probe.duration), p.order.as_deref());
+        self.segs = self.final_segments(&p.words, &p.settings, &p.overrides, p.order.as_deref());
+        let p = &self.project;
         self.lines = edl::build_lines(&p.words, &self.segs, &p.settings);
         self.blocks = blocks::build(&p.words, &self.lines, self.max_chars());
         let ranges: Vec<(f64, f64)> = if self.edited && !self.segs.is_empty() { self.segs.iter().map(|s| (s.start, s.end)).collect() } else { vec![(0.0, self.player.probe.duration)] };

@@ -47,7 +47,9 @@ fn words() -> Vec<Word> {
 fn request(source: &Path, out: PathBuf, with_captions: bool) -> (export::Request, Vec<edl::Segment>, Vec<edl::Line>) {
     let ws = words();
     let s = EditSettings::default();
-    let segs = edl::build_segments(&ws, &s, &Overrides::default(), Some(SRC_SECS), None);
+    // 앱과 같이: 편집 계산 → 원본 프레임 경계에 안쪽으로 맞춘 구간 (App::final_segments. 미리보기·내보내기가 같은 구간)
+    let raw = edl::build_segments(&ws, &s, &Overrides::default(), Some(SRC_SECS), None);
+    let segs = export::frame_align(&raw, &[], export::FrameGrid { fps: FPS, t0: 0.0 }).0;
     let lines = edl::build_lines(&ws, &segs, &s);
     let th = theme::normalize(Some(&serde_json::from_str::<Value>(include_str!("../assets/themes/basic-blank.json")).unwrap()));
     let req = export::Request {

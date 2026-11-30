@@ -49,7 +49,7 @@ impl App {
                     match Project::load(&sp) {
                         Ok(p2) => {
                             let same = serde_json::to_string(&p2.words).ok() == serde_json::to_string(&self.project.words).ok() && p2.order == self.project.order && p2.overrides == self.project.overrides;
-                            let l2 = edl::build_lines(&p2.words, &edl::build_segments(&p2.words, &p2.settings, &p2.overrides, Some(self.player.probe.duration), p2.order.as_deref()), &p2.settings);
+                            let l2 = edl::build_lines(&p2.words, &self.final_segments(&p2.words, &p2.settings, &p2.overrides, p2.order.as_deref()), &p2.settings);
                             r.insert("saveReload".into(), serde_json::json!({ "file": sp, "deleted": deleted_before, "ok": same && !self.unsaved && l2.len() == self.lines.len() && l2[1].text == want }));
                         }
                         Err(e) => { r.insert("saveReload".into(), serde_json::json!({ "error": e.to_string(), "ok": false })); }
@@ -128,7 +128,7 @@ impl App {
                 }
                 self.undo(); self.recompute();
                 let undone = serde_json::to_string(&self.project.words).unwrap_or_default() == self.test_words;
-                let r = json!({ "secs": t.t0.elapsed().as_secs_f64(), "durBefore": d0, "durAfter": d1, "segsBefore": n0, "segsAfter": edl::build_segments(&self.project.words, &self.project.settings, &self.project.overrides, Some(self.player.probe.duration), self.project.order.as_deref()).len(), "gapCuts": gap_cuts, "fillers": fillers, "undo": undone, "pass": undone && d1 < d0 && gap_cuts > 0 });
+                let r = json!({ "secs": t.t0.elapsed().as_secs_f64(), "durBefore": d0, "durAfter": d1, "segsBefore": n0, "segsAfter": self.final_segments(&self.project.words, &self.project.settings, &self.project.overrides, self.project.order.as_deref()).len(), "gapCuts": gap_cuts, "fillers": fillers, "undo": undone, "pass": undone && d1 < d0 && gap_cuts > 0 });
                 if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&r).unwrap()); }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9;
             }            // 자막 나누기·합치기 (Electron caption-split 시험과 같은 순서)
@@ -253,7 +253,7 @@ impl App {
                     let sp = std::path::Path::new(rep).with_extension("sshorts");
                     self.project_path = Some(sp.clone()); self.save_project(false);
                     let ok = Project::load(&sp).ok().is_some_and(|p2| {
-                        let l2 = edl::build_lines(&p2.words, &edl::build_segments(&p2.words, &p2.settings, &p2.overrides, Some(self.player.probe.duration), p2.order.as_deref()), &p2.settings);
+                        let l2 = edl::build_lines(&p2.words, &self.final_segments(&p2.words, &p2.settings, &p2.overrides, p2.order.as_deref()), &p2.settings);
                         l2.len() == self.lines.len() && l2.get(li - 1).is_some_and(|l| Some(&l.text) == m.as_ref().map(|x| &x.text) && l.manual_merge)
                     });
                     info["saveReload"] = json!({ "ok": ok });
@@ -443,7 +443,7 @@ impl App {
                 info["e1"] = json!(w.end); info["seg1"] = json!(seg1); { let tr = self.trim.as_ref().unwrap(); info["rect3"] = json!([tr.wstrip.left(), tr.wstrip.top(), tr.wstrip.width(), tr.wview.0, tr.wview.1]); } info["wantSeg"] = json!(want_seg);
                 info["orig"] = json!(sermon_shorts::word_trim::original(&w));
                 info["drag"] = json!({ "ok": (w.end - (e0 - delta)).abs() < 0.006 && (w.start - s0).abs() < 1e-9 && (sermon_shorts::word_trim::original(&w).1 - e0).abs() < 1e-9 });
-                info["segFollows"] = json!({ "ok": matches!((seg0, seg1), (Some(a), Some(b)) if b < a - 0.01 && (b - want_seg).abs() < 1e-6) });
+                info["segFollows"] = json!({ "ok": matches!((seg0, seg1), (Some(a), Some(b)) if b < a - 0.01 && b <= want_seg + 1e-6 && want_seg - b < 1.0 / self.player.probe.fps.max(1.0) + 1e-6) });
                 info["oneUndoStep"] = json!({ "ok": self.hist_at == info["hist1"].as_u64().unwrap() as usize + 1 });
                 info["bar"] = json!({ "ok": self.trim.as_ref().is_some_and(|x| x.word == Some(li) && x.wdrag.is_none() && x.wbase.is_none()) });
                 self.test_words = info.to_string();
@@ -474,7 +474,7 @@ impl App {
                     match Project::load(&sp) {
                         Ok(p2) => {
                             let w2 = &p2.words[li];
-                            let segs2 = edl::build_segments(&p2.words, &p2.settings, &p2.overrides, Some(self.player.probe.duration), p2.order.as_deref());
+                            let segs2 = self.final_segments(&p2.words, &p2.settings, &p2.overrides, p2.order.as_deref());
                             let ok = (w2.end - e1).abs() < 1e-9 && (sermon_shorts::word_trim::original(w2).1 - info["e0"].as_f64().unwrap()).abs() < 1e-9 && p2.overrides == self.project.overrides && segs2 == self.segs;
                             info["saveReload"] = json!({ "ok": ok, "file": sp, "end": w2.end });
                         }
@@ -799,7 +799,7 @@ impl App {
                     self.project_path = Some(sp.clone()); self.save_project(false);
                     match Project::load(&sp) {
                         Ok(p2) => {
-                            let segs2 = edl::build_segments(&p2.words, &p2.settings, &p2.overrides, Some(self.player.probe.duration), p2.order.as_deref());
+                            let segs2 = self.final_segments(&p2.words, &p2.settings, &p2.overrides, p2.order.as_deref());
                             let lines2: Vec<String> = edl::build_lines(&p2.words, &segs2, &p2.settings).iter().map(|l| l.text.clone()).collect();
                             let lines1: Vec<String> = self.lines.iter().map(|l| l.text.clone()).collect();
                             info["saveReload"] = json!({ "ok": p2.words.len() == self.project.words.len() && p2.overrides == self.project.overrides && segs2 == self.segs && lines1 == lines2, "file": sp });

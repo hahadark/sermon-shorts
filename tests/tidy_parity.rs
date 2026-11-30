@@ -34,8 +34,19 @@ fn plans_match() {
         let words: Vec<Word> = serde_json::from_value(c["words"].clone()).unwrap();
         let segs = edl::build_segments(&words, &settings, &Overrides::default(), Some(145.0), None);
         let js_segs = c["segs"].as_array().unwrap();
-        assert_eq!(segs.len(), js_segs.len(), "{name} 구간 수");
-        for (a, b) in segs.iter().zip(js_segs) { assert!(close(a.start, b["start"].as_f64().unwrap()) && close(a.end, b["end"].as_f64().unwrap()), "{name} 구간"); }
+        let rp: Vec<(f64, f64)> = segs.iter().map(|s| (s.start, s.end)).collect();
+        let jp: Vec<(f64, f64)> = js_segs.iter().map(|j| (j["start"].as_f64().unwrap(), j["end"].as_f64().unwrap())).collect();
+        if rp.len() != jp.len() || rp.iter().zip(&jp).any(|(a, b)| !close(a.0, b.0) || !close(a.1, b.1)) { only_deleted_audio_removed(name, &words, &rp, &jp); }
+        // 정리 계산은 JS 와 같은 구간을 넣어 견준다 (구간 계산이 일부러 다른 자리가 있어도 정리 계산 자체는 같아야 함).
+        // JSON 에서 읽은 값은 마지막 자리가 달라질 수 있어(경계값 비교가 뒤집힘) JS 와 같은 셈(단어 시각 ± 여유)으로 다시 만든다
+        let segs: Vec<edl::Segment> = js_segs.iter().map(|j| {
+            let (f, l) = (j["firstWordId"].as_i64().unwrap(), j["lastWordId"].as_i64().unwrap());
+            let kept: Vec<&Word> = words.iter().filter(|w| w.id >= f && w.id <= l && !w.del && w.timed()).collect();
+            let start = (kept.iter().map(|w| w.start).fold(f64::INFINITY, f64::min) - settings.pad_before).clamp(0.0, 145.0);
+            let end = (kept.iter().map(|w| w.end).fold(f64::NEG_INFINITY, f64::max) + settings.pad_after).clamp(0.0, 145.0);
+            assert!(close(start, j["start"].as_f64().unwrap()) && close(end, j["end"].as_f64().unwrap()), "{name} JS 구간 다시 만들기");
+            edl::Segment { id: format!("seg:{f}"), first_word_id: f, last_word_id: l, start, end, piece: None }
+        }).collect();
         let sil: Vec<tidy::Silence> = c["silences"].as_array().unwrap().iter().map(|s| tidy::Silence { start: s["start"].as_f64().unwrap(), end: s["end"].as_f64().unwrap() }).collect();
         let ps = tidy::pauses(&words, &segs, 0.5);
         let jp = c["pauses"].as_array().unwrap();
@@ -60,4 +71,22 @@ fn silence_log_match() {
     cmp(tidy::parse_silences(log, 0.0, None), &f["parsedNoDur"]);
     assert!(close(tidy::parse_mean_volume(log).unwrap(), f["mean"].as_f64().unwrap()));
     for x in f["floors"].as_array().unwrap() { assert_eq!(tidy::noise_floor_for(x["mean"].as_f64()), x["floor"].as_f64().unwrap(), "floor {:?}", x["mean"]); }
+}
+
+/// 이 판은 일부러 Electron 과 다르다 (2026-11-30): 지운 말 옆 자동 여유는 지운 말 소리 앞에서 멈춘다 (tests/deleted_pad.rs).
+/// 그 자리에서만 달라야 한다: 구간이 JS 구간 안에 들고, JS 보다 줄어든 곳은 모두 지운 말 소리다
+fn only_deleted_audio_removed(name: &str, words: &[Word], rust: &[(f64, f64)], js: &[(f64, f64)]) {
+    for r in rust { assert!(js.iter().any(|j| r.0 >= j.0 - 1e-9 && r.1 <= j.1 + 1e-9), "{name}: 구간 {r:?} 가 JS 구간 밖으로 나감"); }
+    let dels: Vec<(f64, f64)> = words.iter().filter(|w| w.del && w.timed()).map(|w| (w.start, w.end)).collect();
+    let in_del = |a: f64, b: f64| dels.iter().any(|d| a >= d.0 - 1e-9 && b <= d.1 + 1e-9);
+    for j in js {
+        // JS 구간에서 Rust 구간을 뺀 나머지
+        let mut cut: Vec<(f64, f64)> = rust.iter().filter(|r| r.1 > j.0 && r.0 < j.1).map(|r| (r.0.max(j.0), r.1.min(j.1))).collect();
+        cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut at = j.0;
+        for (a, b) in cut.iter().copied().chain([(j.1, j.1)]) {
+            if a > at + 1e-9 { assert!(in_del(at, a), "{name}: JS 에 있던 [{at:.3},{a:.3}] 이 빠졌는데 지운 말 소리가 아님"); }
+            at = at.max(b);
+        }
+    }
 }

@@ -92,7 +92,27 @@ pub fn has_order(words: &[Word], order: Option<&[i64]>) -> bool { order_pieces(w
 
 // ---------------------------------------------------------------- 구간
 
-/// 지워지지 않은 연속 단어 묶음 → 구간 (order 가 있으면 조각을 그 순서로)
+/// 단어 i 끝의 자동 컷 자리 (미세 조정 값이 없을 때): 끝 + 뒤 여유. 다만 바로 뒤 (시각 있는) 단어가 지운 말이면
+/// 그 말 시작은 넘지 않는다 (여유 0.15초가 지운 말 첫소리를 싣고 나와 '하'가 두 번 들리던 것: 261129 설교 '우리가 | 하나님(지움)').
+/// 단어 끝이 이미 지운 말 안이면 단어 끝 그대로
+pub fn auto_end(words: &[Word], i: usize, end: f64, pad_after: f64) -> f64 {
+    let natural = end + pad_after;
+    match words.get(i + 1..).and_then(|r| r.iter().find(|w| w.timed())) {
+        Some(n) if n.del => jsmax(jsmin(natural, n.start), end),
+        _ => natural,
+    }
+}
+/// 단어 i 시작의 자동 컷 자리: 시작 − 앞 여유. 바로 앞 (시각 있는) 단어가 지운 말이면 그 말 끝보다 앞으로는 가지 않는다
+pub fn auto_start(words: &[Word], i: usize, start: f64, pad_before: f64) -> f64 {
+    let natural = start - pad_before;
+    match words.get(..i).and_then(|r| r.iter().rev().find(|w| w.timed())) {
+        Some(p) if p.del => jsmin(jsmax(natural, p.end), start),
+        _ => natural,
+    }
+}
+
+/// 지워지지 않은 연속 단어 묶음 → 구간 (order 가 있으면 조각을 그 순서로).
+/// 경계: 미세 조정 값(s:/e:)이 있으면 그 값 그대로 (최종), 없으면 여유를 주되 이웃한 지운 말 소리 안으로는 넘지 않게 (auto_start·auto_end)
 pub fn build_segments(words: &[Word], s: &EditSettings, ov: &Overrides, duration: Option<f64>, order: Option<&[i64]>) -> Vec<Segment> {
     if words.is_empty() { return vec![]; }
     if order.is_some_and(|o| !o.is_empty()) {
@@ -101,7 +121,7 @@ pub fn build_segments(words: &[Word], s: &EditSettings, ov: &Overrides, duration
             let live = |w: Option<&Word>| w.is_some_and(|w| !w.del && w.timed());
             let mut all = vec![];
             for (k, p) in pcs.iter().enumerate() {
-                let mut ps = build_segments(&words[p.a..p.b], s, ov, duration, None);
+                let mut ps = build_plain(words, p.a, p.b, s, ov, duration);
                 // 조각 경계: 원래 이어지던 이웃 단어가 남아 있으면 패딩을 두 단어 사이 가운데까지만 (미세 조정 값은 그대로)
                 if !ps.is_empty() {
                     let fw = words.get(p.a);
@@ -127,30 +147,35 @@ pub fn build_segments(words: &[Word], s: &EditSettings, ov: &Overrides, duration
             return all;
         }
     }
+    build_plain(words, 0, words.len(), s, ov, duration)
+}
+
+/// 원본 순서 단어 words[a..b] 의 구간. 이웃 단어는 범위 밖도 본다 (조각 끝 바로 옆의 지운 말 소리가 여유로 새지 않게)
+fn build_plain(words: &[Word], a: usize, b: usize, s: &EditSettings, ov: &Overrides, duration: Option<f64>) -> Vec<Segment> {
     let pad_before = if s.pad_before.is_finite() { s.pad_before } else { 0.0 };
     let pad_after = if s.pad_after.is_finite() { s.pad_after } else { 0.0 };
     let dur = match duration { Some(d) if d.is_finite() && d > 0.0 => d, _ => f64::INFINITY };
     // 1) 연속된 남은 단어 묶기
-    struct G { first: i64, last: i64, start: f64, end: f64 }
+    struct G { first: i64, last: i64, fi: usize, li: usize, start: f64, end: f64 }
     let mut groups: Vec<G> = vec![];
     let mut cur: Option<G> = None;
-    for w in words {
+    for (k, w) in words.iter().enumerate().take(b).skip(a) {
         if w.del || !w.timed() {
             if w.del { if let Some(c) = cur.take() { groups.push(c); } }
             continue;
         }
         if w.cut_before { if let Some(c) = cur.take() { groups.push(c); } }
         match cur.as_mut() {
-            None => cur = Some(G { first: w.id, last: w.id, start: w.start, end: w.end }),
-            Some(c) => { c.last = w.id; if w.start < c.start { c.start = w.start; } if w.end > c.end { c.end = w.end; } }
+            None => cur = Some(G { first: w.id, last: w.id, fi: k, li: k, start: w.start, end: w.end }),
+            Some(c) => { c.last = w.id; c.li = k; if w.start < c.start { c.start = w.start; } if w.end > c.end { c.end = w.end; } }
         }
     }
     if let Some(c) = cur { groups.push(c); }
-    // 2) 패딩, 미세 조정, 범위 안으로
+    // 2) 패딩(지운 말 소리 안으로는 넘지 않게), 미세 조정(그대로), 범위 안으로
     let mut segs: Vec<Segment> = vec![];
     for g in groups {
-        let mut start = g.start - pad_before;
-        let mut end = g.end + pad_after;
+        let mut start = auto_start(words, g.fi, g.start, pad_before);
+        let mut end = auto_end(words, g.li, g.end, pad_after);
         if let Some(&os) = ov.get(&format!("s:{}", g.first)) { if os.is_finite() && os < end { start = os; } }
         if let Some(&oe) = ov.get(&format!("e:{}", g.last)) { if oe.is_finite() && oe > start { end = oe; } }
         start = clamp(start, 0.0, dur);

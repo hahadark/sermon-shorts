@@ -125,16 +125,29 @@ impl FrameGrid {
     /// 원본 시각 → 가장 가까운 프레임 경계 번호
     pub fn index(&self, t: f64) -> i64 { ((t - self.t0) * self.fps).round() as i64 }
     pub fn time(&self, k: i64) -> f64 { self.t0 + k as f64 / self.fps }
+    /// 구간 [start, end] 안쪽의 프레임 경계 (시작은 올림, 끝은 내림): 맞춘 구간이 편집한 경계 밖으로 나가지 않는다.
+    /// 이미 프레임 경계인 값은 그대로 (두 번 맞춰도 같다). 한 프레임보다 짧으면 한 프레임
+    pub fn inner(&self, start: f64, end: f64) -> (i64, i64) {
+        const TOL: f64 = 1e-4;
+        let k0 = (((start - self.t0) * self.fps) - TOL).ceil().max(0.0) as i64;
+        let k1 = ((((end - self.t0) * self.fps) + TOL).floor() as i64).max(k0 + 1);
+        (k0, k1)
+    }
+}
+/// 원본 영상의 프레임 자리 (고정 프레임률일 때만). 미리보기(App::recompute)와 내보내기(run)가 같은 것을 쓴다
+pub fn grid_of(p: &crate::media::Probe) -> Option<FrameGrid> {
+    (p.has_video && p.cfr && p.fps > 1.0 && p.fps < 241.0).then(|| FrameGrid { fps: p.fps, t0: p.video_start })
 }
 
 /// 내보낼 구간을 원본 프레임 경계에 맞추고 자막 줄 시각도 그 구간으로 옮긴다.
 /// 왜: 영상 조각은 프레임 단위로 잘려 소리 조각보다 조금 길어질 수 있고, concat 필터가 그만큼 소리 사이에 무음을 넣어
 /// 컷마다 소리가 밀렸다 (261129 설교 57컷: 25초에서 0.04초, 끝에서 0.18초 늦음 → 편집한 곳보다 소리가 더 뒤까지 나옴).
-/// 경계를 프레임에 맞추면 영상·소리 조각 길이가 같아진다 (각 경계는 반 프레임 안에서만 움직인다)
+/// 경계를 프레임에 맞추면 영상·소리 조각 길이가 같아진다. 경계는 구간 안쪽으로만 (한 프레임 안에서) 움직인다:
+/// 가장 가까운 프레임으로 맞추면 반 프레임까지 편집한 경계 밖(지운 말 소리)으로 나갔다.
+/// 미리보기도 이 구간을 쓴다 (App::recompute). 이미 맞춘 구간을 다시 맞춰도 그대로다
 pub fn frame_align(segs: &[edl::Segment], lines: &[edl::Line], g: FrameGrid) -> (Vec<edl::Segment>, Vec<edl::Line>) {
     let mut out: Vec<edl::Segment> = segs.iter().map(|sg| {
-        let k0 = g.index(sg.start).max(0);
-        let k1 = g.index(sg.end).max(k0 + 1);
+        let (k0, k1) = g.inner(sg.start, sg.end);
         edl::Segment { start: g.time(k0).max(0.0), end: g.time(k1), ..sg.clone() }
     }).collect();
     out.retain(|sg| sg.end > sg.start);
@@ -221,7 +234,7 @@ pub fn build_args_grid(r: &Request, temp: &Path, line_images: &[Vec<LineImage>],
             Some(g) => {
                 let ss: f64 = fx(start_t, 3).parse().unwrap_or(start_t);
                 let first = ((ss - g.t0) * g.fps - 1e-6).ceil() as i64;
-                let (k0, k1) = (g.index(seg.start), g.index(seg.end).max(g.index(seg.start) + 1));
+                let (k0, k1) = g.inner(seg.start, seg.end);
                 let (a, b) = ((g.time(k0) - ss).max(0.0), g.time(k1) - ss);
                 fg += &format!("[0:v]trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS[v{i}]; ", (k0 - first).max(0), (k1 - first).max(1));
                 match audio {
@@ -417,7 +430,7 @@ pub fn run(mut r: Request, progress: Arc<Mutex<Progress>>) -> Result<Done, Strin
     let set = |pct: f32, stage: &str| { let mut p = progress.lock().unwrap(); p.pct = pct; p.stage = stage.into(); };
     if r.segs.is_empty() { return Err("남은 영상 구간이 없습니다. 지운 단어를 먼저 되살려 주세요.".into()); }
     // 구간을 원본 프레임 경계에 맞춘다 (고정 프레임률일 때만): 영상·소리 조각 길이를 같게 해 컷마다 소리가 밀리지 않게
-    let grid = crate::media::probe(&r.source).ok().filter(|p| p.has_video && p.cfr && p.fps > 1.0 && p.fps < 241.0).map(|p| FrameGrid { fps: p.fps, t0: p.video_start });
+    let grid = crate::media::probe(&r.source).ok().as_ref().and_then(grid_of);
     if let Some(g) = grid { let (s2, l2) = frame_align(&r.segs, &r.lines, g); r.segs = s2; r.lines = l2; }
     // 고른 곳에 쓸 수 있는지 먼저 본다 (몇 분 걸려 만든 뒤에 실패하지 않게): 영상·SRT 자리 모두
     crate::savefile::check(&r.out)?;
