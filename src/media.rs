@@ -35,10 +35,12 @@ pub fn command(tool: &str) -> Command {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Probe { pub duration: f64, pub width: u32, pub height: u32, pub fps: f64, pub has_audio: bool, pub has_video: bool }
+pub struct Probe { pub duration: f64, pub width: u32, pub height: u32, pub fps: f64, pub has_audio: bool, pub has_video: bool,
+    /// 영상 흐름 시작 시각 (초, 보통 0) · 고정 프레임률인가 (평균과 기본 프레임률이 같음)
+    pub video_start: f64, pub cfr: bool }
 
 pub fn probe(path: &Path) -> Result<Probe> {
-    let out = command("ffprobe").args(["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate", "-of", "json"]).arg(path).output().context("ffprobe 를 실행하지 못했습니다")?;
+    let out = command("ffprobe").args(["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,start_time", "-of", "json"]).arg(path).output().context("ffprobe 를 실행하지 못했습니다")?;
     if !out.status.success() { bail!("영상 정보를 읽지 못했습니다: {}", String::from_utf8_lossy(&out.stderr).trim()); }
     let j: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     let mut p = Probe { duration: j["format"]["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0), ..Default::default() };
@@ -50,6 +52,8 @@ pub fn probe(path: &Path) -> Result<Probe> {
                 p.height = s["height"].as_u64().unwrap_or(0) as u32;
                 let rate = |k: &str| s[k].as_str().and_then(|r| { let (a, b) = r.split_once('/')?; let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?); (b > 0.0 && a > 0.0).then(|| a / b) });
                 p.fps = rate("avg_frame_rate").or_else(|| rate("r_frame_rate")).unwrap_or(30.0);
+                p.cfr = matches!((rate("avg_frame_rate"), rate("r_frame_rate")), (Some(a), Some(r)) if (a - r).abs() < 0.01);
+                p.video_start = s["start_time"].as_str().and_then(|x| x.parse().ok()).filter(|x: &f64| x.is_finite()).unwrap_or(0.0);
             }
             Some("audio") => p.has_audio = true,
             _ => {}

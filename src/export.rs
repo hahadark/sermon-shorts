@@ -99,7 +99,50 @@ fn fx(x: f64, d: usize) -> String { format!("{:.*}", d, x) }
 pub struct LineImage { pub name: String, pub start: f64, pub end: f64 }
 
 /// render.js buildExportArgs 와 같은 ffmpeg 인자. lines_images[i] 가 비어 있으면 line_{i}.png 한 장
+/// 원본 영상의 프레임 자리 (고정 프레임률일 때): 내보내기에서 구간을 프레임 경계로 자른다 (frame_align)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameGrid { pub fps: f64, /// 영상 흐름 시작 시각 (프레임 k 는 t0 + k/fps)
+    pub t0: f64 }
+impl FrameGrid {
+    /// 원본 시각 → 가장 가까운 프레임 경계 번호
+    pub fn index(&self, t: f64) -> i64 { ((t - self.t0) * self.fps).round() as i64 }
+    pub fn time(&self, k: i64) -> f64 { self.t0 + k as f64 / self.fps }
+}
+
+/// 내보낼 구간을 원본 프레임 경계에 맞추고 자막 줄 시각도 그 구간으로 옮긴다.
+/// 왜: 영상 조각은 프레임 단위로 잘려 소리 조각보다 조금 길어질 수 있고, concat 필터가 그만큼 소리 사이에 무음을 넣어
+/// 컷마다 소리가 밀렸다 (261129 설교 57컷: 25초에서 0.04초, 끝에서 0.18초 늦음 → 편집한 곳보다 소리가 더 뒤까지 나옴).
+/// 경계를 프레임에 맞추면 영상·소리 조각 길이가 같아진다 (각 경계는 반 프레임 안에서만 움직인다)
+pub fn frame_align(segs: &[edl::Segment], lines: &[edl::Line], g: FrameGrid) -> (Vec<edl::Segment>, Vec<edl::Line>) {
+    let mut out: Vec<edl::Segment> = segs.iter().map(|sg| {
+        let k0 = g.index(sg.start).max(0);
+        let k1 = g.index(sg.end).max(k0 + 1);
+        edl::Segment { start: g.time(k0).max(0.0), end: g.time(k1), ..sg.clone() }
+    }).collect();
+    out.retain(|sg| sg.end > sg.start);
+    // 줄 시각: 예전 출력 시각 → (구간, 원본 시각) → 새 출력 시각
+    let (mut o1, mut o2) = (vec![], vec![]);
+    let (mut a, mut b) = (0.0, 0.0);
+    for (x, y) in segs.iter().zip(&out) { o1.push(a); o2.push(b); a += x.end - x.start; b += y.end - y.start; }
+    let total2 = b;
+    let map = |t: f64, end: bool| -> f64 {
+        // 구간 경계에 걸친 시각은 끝이면 앞 구간, 시작이면 뒤 구간으로
+        let i = (0..segs.len()).rev().find(|&i| if end { o1[i] < t - 1e-9 } else { o1[i] <= t + 1e-9 }).unwrap_or(0);
+        let src = segs[i].start + (t - o1[i]);
+        (o2[i] + (src - out[i].start).clamp(0.0, out[i].end - out[i].start)).clamp(0.0, total2)
+    };
+    let lines = if out.len() == segs.len() {
+        lines.iter().map(|l| edl::Line { out_start: map(l.out_start, false), out_end: map(l.out_end, true), ..l.clone() }).collect()
+    } else { lines.to_vec() };
+    (out, lines)
+}
+
 pub fn build_args(r: &Request, temp: &Path, line_images: &[Vec<LineImage>], encoder: Encoder) -> Result<(Vec<String>, String), String> {
+    build_args_grid(r, temp, line_images, encoder, None)
+}
+
+/// grid 가 있으면 (구간은 frame_align 으로 맞춘 것) 영상은 프레임 번호로, 소리는 같은 길이로 정확히 자른다
+pub fn build_args_grid(r: &Request, temp: &Path, line_images: &[Vec<LineImage>], encoder: Encoder, grid: Option<FrameGrid>) -> Result<(Vec<String>, String), String> {
     let segs = &r.segs;
     if segs.is_empty() { return Err("남은 영상 구간이 없습니다.".into()); }
     if segs.iter().any(|s| !s.start.is_finite() || !s.end.is_finite() || s.start < 0.0 || s.end <= s.start) { return Err("영상 구간 시각이 올바르지 않습니다.".into()); }
@@ -155,10 +198,26 @@ pub fn build_args(r: &Request, temp: &Path, line_images: &[Vec<LineImage>], enco
         let fade = (fade_ms / 1000.0).min((seg.end - seg.start) / 2.0);
         let f = fx(fade, 3);
         let fo = fx(seg.end - seg.start - fade, 3);
-        fg += &format!("[0:v]trim=start={s0}:end={e0},setpts=PTS-STARTPTS[v{i}]; ");
-        match audio {
-            None => fg += &format!("[0:a]atrim=start={s0}:end={e0},asetpts=PTS-STARTPTS,afade=t=in:d={f},afade=t=out:st={fo}:d={f}[a{i}]; "),
-            Some((ta, _)) => fg += &format!("{},afade=t=in:d={f},afade=t=out:st={fo}:d={f}[a{i}]; ", audio_piece(audio_in, seg.start, seg.end, start_t, ta, d)),
+        match grid {
+            // 프레임 번호로: -ss 뒤 첫 프레임(ss 이상인 첫 프레임)이 0번. 소리는 같은 프레임 시각을 µs 단위로 (조각 길이가 영상과 같다)
+            Some(g) => {
+                let ss: f64 = fx(start_t, 3).parse().unwrap_or(start_t);
+                let first = ((ss - g.t0) * g.fps - 1e-6).ceil() as i64;
+                let (k0, k1) = (g.index(seg.start), g.index(seg.end).max(g.index(seg.start) + 1));
+                let (a, b) = ((g.time(k0) - ss).max(0.0), g.time(k1) - ss);
+                fg += &format!("[0:v]trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS[v{i}]; ", (k0 - first).max(0), (k1 - first).max(1));
+                match audio {
+                    None => fg += &format!("[0:a]atrim=start={}:end={},asetpts=PTS-STARTPTS,afade=t=in:d={f},afade=t=out:st={fo}:d={f}[a{i}]; ", fx(a, 6), fx(b, 6)),
+                    Some((ta, _)) => fg += &format!("{},apad,atrim=end={},afade=t=in:d={f},afade=t=out:st={fo}:d={f}[a{i}]; ", audio_piece(audio_in, seg.start, seg.end, start_t, ta, d), fx(b - a, 6)),
+                }
+            }
+            None => {
+                fg += &format!("[0:v]trim=start={s0}:end={e0},setpts=PTS-STARTPTS[v{i}]; ");
+                match audio {
+                    None => fg += &format!("[0:a]atrim=start={s0}:end={e0},asetpts=PTS-STARTPTS,afade=t=in:d={f},afade=t=out:st={fo}:d={f}[a{i}]; "),
+                    Some((ta, _)) => fg += &format!("{},afade=t=in:d={f},afade=t=out:st={fo}:d={f}[a{i}]; ", audio_piece(audio_in, seg.start, seg.end, start_t, ta, d)),
+                }
+            }
         }
     }
     let ins: String = (0..segs.len()).map(|i| format!("[v{i}][a{i}]")).collect();
@@ -339,6 +398,9 @@ pub fn run(mut r: Request, progress: Arc<Mutex<Progress>>) -> Result<Done, Strin
     let t0 = std::time::Instant::now();
     let set = |pct: f32, stage: &str| { let mut p = progress.lock().unwrap(); p.pct = pct; p.stage = stage.into(); };
     if r.segs.is_empty() { return Err("남은 영상 구간이 없습니다. 지운 단어를 먼저 되살려 주세요.".into()); }
+    // 구간을 원본 프레임 경계에 맞춘다 (고정 프레임률일 때만): 영상·소리 조각 길이를 같게 해 컷마다 소리가 밀리지 않게
+    let grid = crate::media::probe(&r.source).ok().filter(|p| p.has_video && p.cfr && p.fps > 1.0 && p.fps < 241.0).map(|p| FrameGrid { fps: p.fps, t0: p.video_start });
+    if let Some(g) = grid { let (s2, l2) = frame_align(&r.segs, &r.lines, g); r.segs = s2; r.lines = l2; }
     // 배경음악은 목록(id)으로만 받는다: 받은 파일 경로는 여기서 정한다
     r.bgm_file = None; r.bgm_plan = None;
     if let Some(b) = r.bgm.clone().filter(|b| b["id"].as_str().is_some_and(|s| !s.is_empty())) {
@@ -372,11 +434,11 @@ pub fn run(mut r: Request, progress: Arc<Mutex<Progress>>) -> Result<Done, Strin
         if cancelled() { return Err(CANCELLED.to_string()); }
         let total = edl::segments_duration(&r.segs);
         let enc_prog = |f: f32| set(10.0 + f * 90.0, "영상 만드는 중");
-        let (args, _) = build_args(&r, &temp, &imgs, r.encoder)?;
+        let (args, _) = build_args_grid(&r, &temp, &imgs, r.encoder, grid)?;
         let mut res = run_ffmpeg(&args, total, &enc_prog, &progress);
         if res.is_err() && r.encoder != Encoder::X264 && !cancelled() {
             set(10.0, "영상 만드는 중 (소프트웨어 인코더)");
-            let (args, _) = build_args(&r, &temp, &imgs, Encoder::X264)?;
+            let (args, _) = build_args_grid(&r, &temp, &imgs, Encoder::X264, grid)?;
             res = run_ffmpeg(&args, total, &enc_prog, &progress);
         }
         if cancelled() { let _ = std::fs::remove_file(&r.out); return Err(CANCELLED.to_string()); }

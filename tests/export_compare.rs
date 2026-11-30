@@ -178,7 +178,10 @@ fn export_matches_baseline() {
         let d = got[k].as_f64().unwrap_or(f64::NAN);
         check((d - total).abs() < 0.06, format!("{k} {d:.3} ≠ 편집 길이 {total:.3}"));
     }
-    check(got["srt"].as_str() == Some(edl::to_srt(&lines).as_str()), "SRT 가 편집 자막과 다름".into());
+    // SRT 는 원본 프레임 경계에 맞춘 구간의 시각 (export::frame_align: 줄 시각이 반 프레임 안에서만 움직인다)
+    let (_, aligned) = export::frame_align(&segs, &lines, export::FrameGrid { fps: 30.0, t0: 0.0 });
+    check(got["srt"].as_str() == Some(edl::to_srt(&aligned).as_str()), "SRT 가 편집 자막(프레임에 맞춘 것)과 다름".into());
+    for (a, l) in aligned.iter().zip(&lines) { check((a.out_start - l.out_start).abs() <= 1.0 / FPS && (a.out_end - l.out_end).abs() <= 1.0 / FPS, format!("{:?} 프레임 맞춤이 너무 많이 옮김", l.text)); }
     let caps = got["captions"].as_array().unwrap();
     check(caps.len() == lines.len() && lines.len() >= 4, format!("자막 줄 수 {}", lines.len()));
     for (c, l) in caps.iter().zip(&lines) {
@@ -256,4 +259,105 @@ fn export_without_any_caption_finishes() {
     let d = ffprobe(&done.out)["format"]["duration"].as_str().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
     assert!((d - edl::segments_duration(&segs)).abs() < 0.06, "길이 {d}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 컷이 많아도 소리가 밀리지 않는다 (사관님 보고 "편집기에서는 정확히 편집했는데 실제 영상에서는 편집한 곳보다 더 뒤가 나온다").
+/// 예전: 영상 조각은 프레임 단위로 잘려 소리 조각보다 조금 길고, concat 필터가 그만큼 무음을 넣어 컷마다 소리가 밀렸다
+/// (261129 설교 57컷 60fps: 25초에서 0.04초, 끝에서 0.18초). 60fps 원본 · 프레임 경계가 아닌 컷 24곳 → 끝 구간까지 소리 위치가 편집 계산과 같아야 한다.
+#[test]
+fn many_cuts_keep_audio_in_place() {
+    if !have_ffmpeg() { return; }
+    let dir = std::env::temp_dir().join(format!("ss_export_drift_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("source60.mp4");
+    // 잡음 소리: 어느 자리의 소리인지 상관으로 정확히 찾을 수 있다 (늘 같은 잡음)
+    let o = media::command("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=60:d=30", "-f", "lavfi", "-i", "aevalsrc=0.6*(random(0)-0.5):s=44100:d=30",
+        "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest"]).arg(&src).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // 0.5초 남기고 0.3초 지우기를 되풀이 (경계는 프레임 경계가 아님: 0.0123초씩 어긋나게)
+    let mut ws: Vec<Word> = vec![];
+    let mut t = 0.4;
+    for i in 0..50 {
+        let (a, b) = (t + 0.0123 * (i % 7) as f64, t + 0.45 + 0.0071 * (i % 5) as f64);
+        ws.push(serde_json::from_value(json!({ "id": i, "text": format!("말{i}"), "start": a, "end": b, "del": i % 2 == 1 })).unwrap());
+        t += 0.55;
+    }
+    let s = EditSettings { pad_before: 0.0, pad_after: 0.0, ..Default::default() };
+    let segs = edl::build_segments(&ws, &s, &Overrides::default(), Some(30.0), None);
+    let lines = edl::build_lines(&ws, &segs, &s);
+    assert!(segs.len() >= 20, "{}", segs.len());
+    let (mut req, _, _) = request(&src, dir.join("out.mp4"), true);
+    req.words = ws; req.segs = segs.clone(); req.lines = lines; req.fade_ms = 0.0;
+    let done = export_one(req);
+    let (aligned, _) = export::frame_align(&segs, &[], export::FrameGrid { fps: 60.0, t0: 0.0 });
+    assert!((done.duration - edl::segments_duration(&aligned)).abs() < 1e-6);
+    let pcm = |p: &Path| -> Vec<f32> { let o = media::command("ffmpeg").args(["-v", "error", "-i"]).arg(p).args(["-vn", "-ac", "1", "-ar", "8000", "-f", "f32le", "-"]).output().unwrap(); o.stdout.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect() };
+    let (sa, oa) = (pcm(&src), pcm(&done.out));
+    let r = 8000.0;
+    let mut off = 0.0;
+    let mut worst: f64 = 0.0;
+    for sg in &aligned {
+        let d = sg.end - sg.start;
+        let (o0, n) = (((off + 0.08) * r) as usize, ((d - 0.16) * r) as usize);
+        off += d;
+        if o0 + n > oa.len() { break; }
+        let a = &oa[o0..o0 + n];
+        let base = ((sg.start + 0.08) * r) as i64;
+        let (mut best, mut lag) = (f64::MIN, 0i64);
+        for l in -400..=400 {
+            let st = base + l;
+            if st < 0 || (st as usize + n) > sa.len() { continue; }
+            let b = &sa[st as usize..st as usize + n];
+            let c: f64 = a.iter().zip(b).map(|(x, y)| (*x as f64) * (*y as f64)).sum();
+            if c > best { best = c; lag = l; }
+        }
+        worst = worst.max((lag as f64 / r).abs());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(worst <= 0.0015, "구간 소리 위치가 편집 계산과 {worst:.4}초 어긋남 (컷마다 밀림)");
+}
+
+/// 영상도 소리와 같은 프레임에서 잘린다: 30fps 원본에 0.5초마다 한 프레임 흰 화면 → 결과 영상에서 그 프레임이 편집 계산(프레임에 맞춘 구간)대로의 자리에 나온다
+#[test]
+fn video_cuts_land_on_planned_frames() {
+    if !have_ffmpeg() { return; }
+    let dir = std::env::temp_dir().join(format!("ss_export_vflash_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("flash30.mp4");
+    let o = media::command("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30:d=20,drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='eq(mod(n,15),0)'",
+        "-f", "lavfi", "-i", "aevalsrc=0.3*sin(2*PI*440*t):s=44100:d=20", "-c:v", "libx264", "-preset", "ultrafast", "-g", "15", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]).arg(&src).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let mut ws: Vec<Word> = vec![];
+    let mut t = 0.3;
+    for i in 0..26 {
+        let (a, b) = (t + 0.0137 * (i % 5) as f64, t + 0.61 + 0.0093 * (i % 3) as f64);
+        ws.push(serde_json::from_value(json!({ "id": i, "text": format!("말{i}"), "start": a, "end": b, "del": i % 2 == 1 })).unwrap());
+        t += 0.7;
+    }
+    let s = EditSettings { pad_before: 0.0, pad_after: 0.0, ..Default::default() };
+    let segs = edl::build_segments(&ws, &s, &Overrides::default(), Some(20.0), None);
+    let (mut req, _, _) = request(&src, dir.join("out.mp4"), false);
+    req.words = ws; req.segs = segs.clone(); req.lines = vec![]; req.fade_ms = 0.0;
+    // 사관님이 쓰는 '채널 머리띠 + 흐린 배경' 테마 (바탕이 영상 자체: 단색 바탕 테마는 바탕 그림이 25fps 1초라 첫 1초에 프레임이 겹친다 — 따로 남은 문제)
+    req.theme = theme::normalize(Some(&serde_json::from_str::<Value>(include_str!("../assets/themes/channel-header-blur.json")).unwrap()));
+    let done = export_one(req);
+    let (aligned, _) = export::frame_align(&segs, &[], export::FrameGrid { fps: 30.0, t0: 0.0 });
+    // 계획: 남긴 구간 안의 흰 프레임(원본 프레임 번호가 15의 배수) → 결과 프레임 번호
+    let mut want: Vec<i64> = vec![];
+    let mut off = 0i64;
+    for sg in &aligned {
+        let (k0, k1) = ((sg.start * 30.0).round() as i64, (sg.end * 30.0).round() as i64);
+        for k in k0..k1 { if k % 15 == 0 { want.push(off + k - k0); } }
+        off += k1 - k0;
+    }
+    // 결과 영상 프레임마다 밝기 (작게 풀어서)
+    let o = media::command("ffmpeg").args(["-v", "error", "-i"]).arg(&done.out).args(["-an", "-vf", "scale=54:96,format=gray", "-f", "rawvideo", "-"]).output().unwrap();
+    let means: Vec<f64> = o.stdout.chunks_exact(54 * 96).map(|f| f.iter().map(|&x| x as f64).sum::<f64>() / f.len() as f64).collect();
+    let mid = { let mut v = means.clone(); v.sort_by(|a, b| a.total_cmp(b)); v[v.len() / 2] };
+    let got: Vec<i64> = means.iter().enumerate().filter(|(_, m)| **m > mid + 20.0).map(|(i, _)| i as i64).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(want.len() >= 8, "{want:?}");
+    assert_eq!(got, want, "흰 프레임 자리: 결과 {got:?} / 계획 {want:?}");
 }
