@@ -671,7 +671,7 @@ impl App {
     pub(crate) fn open_guide(&mut self) {
         let pdf = sermon_shorts::assets_dir().join("docs").join("USER_GUIDE.pdf");
         if pdf.exists() { sermon_shorts::open_folder(&pdf); return; }
-        sermon_shorts::ytupload::open_url("https://github.com/hahadark/sermon-shorts/blob/main/docs/USER_GUIDE.md");
+        sermon_shorts::ytupload::open_url("https://github.com/hahadark/sermon-shorts/blob/rust/docs/USER_GUIDE.md");
         self.toast("사용 설명서를 웹 브라우저에서 열었습니다");
     }
     pub(crate) fn placeholder(&mut self, ui: &mut egui::Ui, p: Page) {
