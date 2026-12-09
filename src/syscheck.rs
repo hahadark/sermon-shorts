@@ -425,9 +425,20 @@ fn download_to(url: &str, dest: &Path, mut on: impl FnMut(Option<f64>, u64)) -> 
     Ok(())
 }
 
+/// [업데이트] 단추용: 간격 없이 바로 최신을 받고 판을 알린다. before = 지금 판
+pub fn update_ytdlp_report(before: &str) -> (bool, String) {
+    match crate::youtube::update_ytdlp_now() {
+        Ok(updated) => {
+            let v = crate::youtube::ytdlp_version();
+            if updated && v != before { (true, format!("유튜브 다운 모듈(yt-dlp)을 최신으로 바꿨습니다: {} → {v}", if before.is_empty() { "없음" } else { before })) } else { (true, format!("유튜브 다운 모듈(yt-dlp)은 이미 최신입니다 ({v}). 그래도 안 되면 잠시 뒤 다시 해 보세요.")) }
+        }
+        Err(e) => (false, format!("yt-dlp 업데이트에 실패했습니다: {e}. 인터넷 연결을 확인해 주세요.")),
+    }
+}
+
 pub fn update_ytdlp() -> (bool, String) {
     let before = crate::youtube::ytdlp_version();
-    match crate::youtube::ensure_ytdlp(true) {
+    match crate::youtube::update_ytdlp_now() {
         Ok(updated) => {
             let v = crate::youtube::ytdlp_version();
             if updated && v != before { (true, format!("최신으로 바꿨습니다: {} → {v}", if before.is_empty() { "없음".into() } else { before })) } else { (true, format!("이미 최신입니다: {v}")) }

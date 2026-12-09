@@ -252,6 +252,8 @@ impl App {
             export: None, export_result: None, export_error: None, export_pending: None, save_error: None, export_view: None, bg_uploads: vec![], uploaded: HashMap::new(),
         };
         app.theme_changed();
+        // 유튜브 다운 모듈(yt-dlp): 앱을 켤 때 백그라운드에서 하루 한 번 최신인지 확인
+        sermon_shorts::youtube::spawn_daily_check();
         app
     }
 
@@ -589,6 +591,7 @@ impl eframe::App for App {
         });
         self.export_window(&ctx);
         self.import_ui(&ctx);
+        self.chat_ask_ui(&ctx);
         self.audio_ui(&ctx);
         self.bgm_tick(&ctx);
         self.ai_ui(&ctx);

@@ -26,11 +26,18 @@ pub type Shared = Arc<Mutex<Option<Session>>>;
 pub enum Loaded {
     Ready { url: String, title: String, duration: f64, words: usize, resumed: bool, has_plan: bool, whisper: bool, from_editor: bool },
     /// 유튜브 자막이 없다: 위스퍼로 만들지 물어본다
-    NoSubs { url: String, title: String, duration: f64, live: bool, engine_ready: bool },
+    /// fresh: 방송이 끝난 지 얼마 안 돼 유튜브가 자동 자막을 아직 만드는 중일 수 있다
+    NoSubs { url: String, title: String, duration: f64, live: bool, fresh: bool, engine_ready: bool },
+}
+
+/// 이 PC 에서 자막을 만드는 데 걸릴 시간 어림(분): 소리 받기 + 음성 인식. 맥 내장 받아쓰기는 매우 빠르고, 위스퍼는 영상 길이의 절반쯤을 잡는다
+pub fn local_stt_minutes(duration_secs: f64, apple: bool) -> u32 {
+    let m = (duration_secs.max(0.0) / 60.0).max(1.0);
+    let t = if apple { 1.0 + m / 20.0 } else { 1.0 + m * 0.5 };
+    t.ceil().max(1.0) as u32
 }
 
 pub const CANCELLED: &str = "요청을 멈췄습니다.";
-fn re_subs() -> regex::Regex { regex::Regex::new(r"(?i)subtitle|자막").unwrap() }
 
 fn start_session(shared: &Shared, url: &str, title: &str, duration: f64, words: Vec<SubWord>, lines: Vec<SubLine>, whisper: bool, from_editor: bool) -> Loaded {
     let n = words.len();
@@ -61,18 +68,21 @@ fn write_whisper_cache(id: &str, url: &str, title: &str, words: &[SubWord], line
 }
 
 /// 영상 불러오기: 같은 영상이면 앞의 대화를 이어가고, 자막이 없으면 NoSubs
-pub fn load_video(shared: &Shared, url: &str) -> Result<Loaded, String> {
+pub fn load_video(shared: &Shared, url: &str, cancel: &Arc<AtomicBool>) -> Result<Loaded, String> {
     if let Some(s) = shared.lock().unwrap().as_ref() {
         if s.url == url && !s.words.is_empty() {
             return Ok(Loaded::Ready { url: url.into(), title: s.title.clone(), duration: s.duration, words: s.words.len(), resumed: true, has_plan: s.plan.as_ref().is_some_and(|p| !p.ranges.is_empty()), whisper: false, from_editor: false });
         }
     }
-    let info = yt::fetch_info(url)?;
-    // 자막을 받다가 실패한 경우(번역 자막 429 등)도 '자막 없음'으로 본다. 영상 자체가 없으면 위 fetch_info 에서 오류
-    let subs = match yt::fetch_auto_subs_raw(url) { Ok(v) => v, Err(e) if re_subs().is_match(&e) => None, Err(e) => return Err(e) };
-    let Some(raw) = subs else {
-        if let Some((w, l)) = read_whisper_cache(&info.id) { return Ok(start_session(shared, url, &info.title, info.duration, w, l, true, false)); }
-        return Ok(Loaded::NoSubs { url: url.into(), title: info.title.clone(), duration: info.duration, live: info.live_now(), engine_ready: crate::stt::engine_ready() });
+    let j = yt::fetch_info_json(url, cancel)?;
+    let info = yt::info_of(&j);
+    // 목록에 한국어 자막이 정말 없을 때만 '자막 없음'. 있는데 못 받은 것은 오류로 알린다(모듈 업데이트 안내)
+    let raw = match yt::fetch_subs_from(j, url, cancel)? {
+        yt::Subs::Found(raw) => raw,
+        yt::Subs::Missing { fresh_live } => {
+            if let Some((w, l)) = read_whisper_cache(&info.id) { return Ok(start_session(shared, url, &info.title, info.duration, w, l, true, false)); }
+            return Ok(Loaded::NoSubs { url: url.into(), title: info.title.clone(), duration: info.duration, live: info.live_now(), fresh: fresh_live, engine_ready: crate::stt::engine_ready() });
+        }
     };
     let (words, lines) = cp::words_from_json3(&raw);
     if words.len() < 20 { return Err("자막이 너무 짧습니다. 다른 영상을 넣어 주세요.".into()); }
@@ -84,7 +94,7 @@ pub fn load_video(shared: &Shared, url: &str) -> Result<Loaded, String> {
 
 /// 유튜브 자막이 없는 영상: 소리를 받아(이미 받았으면 그대로) 위스퍼로 자막을 만든다. progress(stage "download"|"transcribe", pct)
 pub fn load_video_whisper(shared: &Shared, url: &str, progress: Arc<dyn Fn(&str, Option<f64>) + Send + Sync>, cancel: Arc<AtomicBool>) -> Result<Loaded, String> {
-    let info = yt::fetch_info(url)?;
+    let info = yt::fetch_info_c(url, &cancel)?;
     if info.live_now() { return Err("라이브가 아직 진행 중이라 소리를 받을 수 없습니다. 방송이 끝난 뒤 다시 해 주세요.".into()); }
     if !crate::stt::engine_ready() { return Err("위스퍼(자막 엔진)가 설치되어 있지 않습니다. 도움말 → 시스템 점검에서 [엔진 설치]를 한 뒤 다시 불러와 주세요.".into()); }
     let dir = yt::yt_cache_root().join(&info.id);

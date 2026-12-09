@@ -49,6 +49,10 @@ pub enum M {
     Replay { t: String, plan: ApplyPlan },
     UseEditor { t: String },
     Fit { t: String, target: f64 },
+    /// 유튜브 다운 모듈(yt-dlp)이 오래돼 실패한 것 같을 때: [업데이트] 뒤 자동으로 다시 불러온다
+    UpdateYt { url: String },
+    /// 자막 엔진이 없을 때: [시스템 점검] 열기
+    SysCheck,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -84,6 +88,9 @@ struct Prog { stage: String, pct: Option<f64>, n: u64 }
 
 enum Out { Load(Result<Loaded, String>), Whisper(Result<Loaded, String>), Send(Result<Reply, String>), Clips(Result<yt::Clips, String>), Gaps(Result<sermon_shorts::tidy::GapPlan, String>), Stt(Result<Value, String>) }
 
+/// '이 PC에서 자막을 만들까요?' 물음
+pub(crate) struct AskStt { url: String, name: String, duration: f64, fresh: bool, mins: u32 }
+
 /// 다음에 할 일 (영상 받기·공백 찾기가 끝난 뒤)
 enum Next { None, Apply { plan: ApplyPlan, replay: bool, first: bool }, Finish { plan: ApplyPlan, replay: bool, first: bool }, GapsNow, Retime { plan: ApplyPlan, replay: bool, first: bool, subs: Vec<sermon_shorts::retime::SubW>, fallback: Vec<Word> } }
 
@@ -117,11 +124,18 @@ pub(crate) struct ChatState {
     flash: Option<Instant>,
     /// 정밀 인식 결과 알림 (반영 끝 글에 붙인다)
     precise_note: String,
+    /// [다시 불러오기]: 멈춘 불러오기가 끝나면 이 주소로 다시 시작
+    retry_load: Option<String>,
+    pub(crate) ask_stt: Option<AskStt>,
+    /// 마지막으로 불러오려던 주소 (오류의 [업데이트] 뒤 다시 불러오기)
+    last_load_url: String,
+    /// yt-dlp 업데이트 중 (끝나면 주소를 다시 불러온다)
+    yt_upd: Option<(Receiver<(bool, String)>, String)>,
 }
 impl Default for ChatState {
     fn default() -> Self {
         ChatState { shared: Arc::new(Mutex::new(None)), msgs: vec![], archived: 0, video: None, last_video: None, url: String::new(), prefs: load_prefs(), cond_open: true,
-            last_ranges: None, last_fetch: None, job: None, after: None, loaded_log: false, log_dirty: None, focus_text: false, rects: vec![], quick_h: 0.0, picked: vec![], scroll_cands: false, flash: None, precise_note: String::new() }
+            last_ranges: None, last_fetch: None, job: None, after: None, loaded_log: false, log_dirty: None, focus_text: false, rects: vec![], quick_h: 0.0, picked: vec![], scroll_cands: false, flash: None, precise_note: String::new(), retry_load: None, ask_stt: None, last_load_url: String::new(), yt_upd: None }
     }
 }
 
@@ -153,6 +167,8 @@ fn yes(title: &str, text: &str) -> bool {
 fn same_ranges(a: &Option<Vec<Range>>, b: &[Range]) -> bool { a.as_ref().is_some_and(|a| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)) }
 fn src_to_file(map: &[Piece], t: f64) -> Option<f64> { map.iter().find(|m| t >= m.src0 - 0.001 && t <= m.src1 + 0.001).map(|m| m.file0 + (t - m.src0)) }
 
+/// 유튜브 불러오기가 이 시간(초)을 넘으면 '오래 걸립니다 — [다시 불러오기]' 안내
+pub(crate) fn load_slow_secs() -> u64 { std::env::var("SS_LOAD_SLOW_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(25) }
 /// 기다리는 동안 안내 글 (기존 aiHint). 이 판의 AI 는 답을 다 쓴 뒤 한 번에 보낸다
 fn ai_hint(s: u64) -> (&'static str, bool) {
     if s >= 300 { return ("많이 늦어지고 있어요. 조금 더 기다리거나 [멈추기]를 누른 뒤 다시 보내 보세요. (6분이 지나면 저절로 멈춥니다)", true); }
@@ -164,7 +180,7 @@ fn hint_of(c: &Card) -> (&'static str, bool) {
     let s = c.secs();
     match c.hint {
         Hint::Send => ai_hint(s),
-        Hint::Load => if s < 20 { ("보통 5~20초 걸립니다.", false) } else { ("유튜브 응답이 늦어지고 있어요. 조금만 더 기다려 주세요.", true) },
+        Hint::Load => if s < load_slow_secs() { ("보통 5~20초 걸립니다. 오래 걸리면 [멈추기]로 그만둘 수 있어요.", false) } else { ("오래 걸립니다 — 유튜브 응답이 늦거나 막혔을 수 있어요. [다시 불러오기]를 눌러 보세요.", true) },
         Hint::Whisper => if s < 60 { ("영상이 길면 시간이 걸립니다. 다른 일을 하셔도 됩니다.", false) } else { ("아직 만드는 중입니다. 끝나면 이 대화에 알려 드립니다.", false) },
         Hint::Clips => if s < 30 { ("받을 영상이 길면 조금 걸립니다.", false) } else { ("영상을 받고 있어요. 인터넷이 느리면 1~2분 걸리기도 합니다.", false) },
         Hint::Gaps => ("영상 소리를 살펴봅니다. 보통 몇 초면 끝납니다.", false),
@@ -173,7 +189,7 @@ fn hint_of(c: &Card) -> (&'static str, bool) {
 }
 
 /// 화면에서 누른 것
-enum Act { Load(String), Send(String, Option<String>), Do(String, Value), Pick(CandData, String, String), Yt(String), Reopen(String), Replay(ApplyPlan), UseEditor, Fit(f64), Fix, Stop, New, Clear, Fold, Export, Len(u32), Tog(&'static str), Content(&'static str), Aud(&'static str), Int(i64), Count(u32), CondFold, PickTrim(String), ApplyPicked, ClearPicked }
+enum Act { Retry, UpdateYt(String), SysCheck, Load(String), Send(String, Option<String>), Do(String, Value), Pick(CandData, String, String), Yt(String), Reopen(String), Replay(ApplyPlan), UseEditor, Fit(f64), Fix, Stop, New, Clear, Fold, Export, Len(u32), Tog(&'static str), Content(&'static str), Aud(&'static str), Int(i64), Count(u32), CondFold, PickTrim(String), ApplyPicked, ClearPicked }
 /// 여러 개 골라 [한번에 적용]하는 다듬기 (적용 순서)
 const PICKABLE: [&str; 9] = ["tight", "filler", "questions", "notices", "shorter", "longer", "ending", "title", "typos"];
 
@@ -234,9 +250,9 @@ fn dashed(ui: &egui::Ui, r: egui::Rect) {
     while x < r.right() { ui.painter().line_segment([egui::pos2(x, y), egui::pos2((x + 4.0).min(r.right()), y)], Stroke::new(1.0, style::BORDER_STRONG)); x += 7.0; }
 }
 
-/// 진행 카드 그리기. 멈추기를 누르면 true
-fn draw_card(ui: &mut egui::Ui, c: &Card, rects: &mut Vec<(String, egui::Rect)>) -> bool {
-    let mut stop = false;
+/// 진행 카드 그리기. 멈추기를 누르면 1, 다시 불러오기를 누르면 2
+fn draw_card(ui: &mut egui::Ui, c: &Card, rects: &mut Vec<(String, egui::Rect)>) -> u8 {
+    let mut stop = 0u8;
     let fr = egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(0xcd, 0xdc, 0xfb))).corner_radius(CornerRadius { nw: 16, ne: 16, sw: 5, se: 16 }).inner_margin(egui::Margin::symmetric(14, 12));
     fr.show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -292,7 +308,12 @@ fn draw_card(ui: &mut egui::Ui, c: &Card, rects: &mut Vec<(String, egui::Rect)>)
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let b = cq_btn(ui, if c.stopping { "멈추는 중…" } else { "멈추기" }, false, false, false, !c.stopping);
                 rects.push(("stop".into(), b.rect));
-                if b.clicked() { stop = true; }
+                if b.clicked() { stop = 1; }
+                if c.hint == Hint::Load && c.secs() >= load_slow_secs() && !c.stopping {
+                    let r = cq_btn(ui, "다시 불러오기", false, true, true, true);
+                    rects.push(("retry-load".into(), r.rect));
+                    if r.clicked() { stop = 2; }
+                }
             });
         }
     });
@@ -321,24 +342,58 @@ impl App {
         if self.chat_busy() { return false; }
         if url.is_empty() { self.toast("유튜브 주소를 넣어 주세요"); return false; }
         if !url.contains("youtu") { self.toast("유튜브 주소가 아닌 것 같습니다"); return false; }
-        let mut card = Card::new("유튜브 자막 불러오는 중", &[("load", "영상 정보와 자막 받기".into())], Hint::Load, false);
+        let mut card = Card::new("유튜브 자막 불러오는 중", &[("load", "영상 정보와 자막 받기".into())], Hint::Load, true);
         card.step("load", None, None);
         let shared = self.chat.shared.clone();
-        self.start_job(card, Next::None, move |_, _| Out::Load(chat::load_video(&shared, &url)));
+        let u2 = url.clone();
+        self.chat.last_load_url = url;
+        self.start_job(card, Next::None, move |_, cancel| Out::Load(chat::load_video(&shared, &u2, &cancel)));
         true
     }
 
-    /// 유튜브 자막이 없을 때: 위스퍼로 만들지 묻는다 (기존 whisperFallback)
-    fn chat_whisper_fallback(&mut self, url: String, title: String, duration: f64, live: bool, engine_ready: bool) {
+    /// 유튜브 자막이 정말 없을 때: 이 PC 의 음성 인식으로 만들지 묻는다 (기존 whisperFallback). 묻는 창은 앱 안의 창(chat_ask_ui)
+    fn chat_whisper_fallback(&mut self, url: String, title: String, duration: f64, live: bool, fresh: bool, engine_ready: bool) {
         let name = if title.is_empty() { "이 영상".to_string() } else { format!("「{title}」") };
         if live { self.chat_sys(format!("{name}은(는) 라이브가 아직 진행 중이라 자막을 만들 수 없습니다. 방송이 끝난 뒤 다시 불러와 주세요.")); return; }
-        if !engine_ready { self.chat_sys(format!("{name}에는 유튜브 자막이 없습니다. 위스퍼(자막 엔진)가 설치되어 있지 않아 자막을 만들 수 없습니다. 도움말 → 시스템 점검에서 [엔진 설치]를 한 뒤 다시 불러와 주세요.")); return; }
-        let mins = (duration / 60.0).round() as i64;
-        let len = if mins >= 60 { format!("{}시간 {}분", mins / 60, mins % 60) } else { format!("{mins}분") };
-        let eng = sermon_shorts::stt::engine_label();
-        let (who, speed) = if sermon_shorts::stt::use_apple() { ("이 맥의 내장 받아쓰기(기기 안에서만, 설치 필요 없음)", "· 1시간 설교도 보통 1분 안에 끝납니다(소리 받는 시간 제외).") } else { ("이 PC에 설치된 위스퍼(음성 인식)", "· 컴퓨터 성능에 따라 몇 분에서 수십 분 걸릴 수 있습니다(그래픽카드가 있으면 빠릅니다).") };
-        let ok = yes("AI 편집 대화", &format!("{name}에는 유튜브 자막이 아직 없습니다.\n\n{who}로 자막을 만들어 이어서 편집할까요?\n\n· 영상 길이 {}: 소리 전체를 받아 자막을 만듭니다.\n{speed}\n· 한 번 만들면 다음부터는 이 영상을 바로 불러옵니다.", if mins > 0 { len } else { "알 수 없음".into() }));
-        if !ok { self.chat_sys(format!("{name}에는 유튜브 자막이 없어 불러오지 않았습니다. 나중에 다시 불러오면 {eng}로 만들 수 있습니다.")); return; }
+        if !engine_ready {
+            self.chat_sys(format!("{name}에는 유튜브 자막이 없습니다. 이 PC에는 음성 인식 엔진(자막 엔진)이 설치되어 있지 않아 자막을 만들 수 없습니다. 시스템 점검에서 [엔진 설치]를 한 뒤 다시 불러와 주세요.{}", if fresh { " (방송이 끝난 지 얼마 안 됐다면 잠시 뒤 다시 불러와도 됩니다.)" } else { "" }));
+            self.chat_push(M::SysCheck);
+            return;
+        }
+        let ask = AskStt { url, name, duration, fresh, mins: chat::local_stt_minutes(duration, sermon_shorts::stt::use_apple()) };
+        if std::env::var("SS_TEST_YES").is_ok() { self.chat_start_whisper(ask); } else { self.chat.ask_stt = Some(ask); }
+    }
+
+    /// '이 PC에서 자막을 만들까요?' 창 (앱 안의 창). 예 → 만들기, 아니요 → 안내만
+    pub(crate) fn chat_ask_ui(&mut self, ctx: &egui::Context) {
+        let Some(a) = self.chat.ask_stt.take() else { return };
+        let (who, speed) = if sermon_shorts::stt::use_apple() { ("이 맥의 내장 받아쓰기(기기 안에서만, 설치 필요 없음)", "") } else { ("이 PC에 설치된 위스퍼(음성 인식)", "그래픽카드가 없으면 더 걸릴 수 있습니다.") };
+        let (mut yes_, mut no_) = (false, false);
+        crate::ui_import::modal(ctx, "chat-ask-stt", 520.0 - 56.0, "자막이 없는 영상", |ui| {
+            ui.add(egui::Label::new(RichText::new(format!("이 영상에는 유튜브 자막이 없습니다. 이 PC에서 음성 인식으로 자막을 만들까요? (약 {}분)", a.mins)).size(15.0).family(style::bold()).color(style::TEXT)).wrap());
+            ui.add_space(10.0);
+            ui.add(egui::Label::new(RichText::new(&a.name).size(13.5).color(style::MUTED)).wrap());
+            ui.add_space(8.0);
+            let len = if a.duration > 0.0 { format!("영상 길이 {}", clock(a.duration)) } else { "영상 길이를 알 수 없음".into() };
+            ui.add(egui::Label::new(RichText::new(format!("· {who}로 만듭니다. {len}, 소리 전체를 받은 뒤 만들며 컴퓨터 성능에 따라 시간이 달라집니다. {speed}
+· 한 번 만들면 다음부터는 이 영상을 바로 불러옵니다.")).size(13.5).color(style::TEXT2)).wrap());
+            if a.fresh {
+                ui.add_space(8.0);
+                ui.add(egui::Label::new(RichText::new("방송이 끝난 지 얼마 안 돼 유튜브가 자동 자막을 아직 만드는 중일 수 있습니다. 조금 기다렸다가 다시 불러오면 유튜브 자막이 생길 수도 있습니다.").size(13.5).color(style::WARN)).wrap());
+            }
+            crate::ui_import::actions(ui, |ui| {
+                if crate::ui_import::btn(ui, "예, 만들기", true, true).clicked() { yes_ = true; }
+                if crate::ui_import::btn(ui, "아니요", false, true).clicked() { no_ = true; }
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { no_ = true; }
+        if yes_ { self.chat_start_whisper(a); }
+        else if no_ { self.chat_sys(format!("{}에는 유튜브 자막이 없어 불러오지 않았습니다. 나중에 다시 불러오면 {}로 만들 수 있습니다.", a.name, sermon_shorts::stt::engine_label())); }
+        else { self.chat.ask_stt = Some(a); }
+    }
+
+    fn chat_start_whisper(&mut self, a: AskStt) {
+        let (url, eng) = (a.url, sermon_shorts::stt::engine_label());
         let mut card = Card::new(&format!("{eng}로 자막 만드는 중"), &[("download", "영상 소리 받기".into()), ("transcribe", format!("{eng}로 자막 만들기"))], Hint::Whisper, true);
         card.step("download", None, Some("0%".into())); card.pct = Some(0.0);
         let shared = self.chat.shared.clone();
@@ -347,6 +402,16 @@ impl App {
             let on: Arc<dyn Fn(&str, Option<f64>) + Send + Sync> = Arc::new(move |stage: &str, pct: Option<f64>| { let mut g = p.lock().unwrap(); g.stage = stage.into(); g.pct = pct; g.n += 1; });
             Out::Whisper(chat::load_video_whisper(&shared, &url, on, cancel))
         });
+    }
+
+    /// [업데이트]: yt-dlp 를 최신으로 받고 → 판 알림 → 같은 주소를 자동으로 다시 불러온다
+    fn chat_update_yt(&mut self, url: String) {
+        if self.chat.yt_upd.is_some() { return; }
+        let before = yt::ytdlp_version();
+        self.chat_sys("유튜브 다운 모듈(yt-dlp)을 최신으로 받는 중…");
+        let (tx, rx) = channel();
+        std::thread::spawn(move || { let _ = tx.send(sermon_shorts::syscheck::update_ytdlp_report(&before)); });
+        self.chat.yt_upd = Some((rx, url));
     }
 
     fn chat_ready(&mut self, l: Loaded) {
@@ -748,6 +813,14 @@ impl App {
             let keep = &keep[keep.len().saturating_sub(600)..];
             let _ = std::fs::write(log_file(), serde_json::to_string(keep).unwrap_or_default());
         } else { ctx.request_repaint_after(std::time::Duration::from_millis(520)); } }
+        if let Some((rx, _)) = &self.chat.yt_upd {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            if let Ok((ok, msg)) = rx.try_recv() {
+                let (_, url) = self.chat.yt_upd.take().unwrap();
+                self.chat_sys(msg);
+                if ok && !url.is_empty() { self.chat_sys("바뀐 모듈로 자동으로 다시 불러옵니다."); self.chat_load(url); }
+            }
+        }
         let Some(job) = self.chat.job.as_mut() else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         // 진행 글을 카드에
@@ -783,11 +856,19 @@ impl App {
         let job = self.chat.job.take().unwrap();
         let stopped = job.cancel.load(Ordering::Relaxed);
         match out {
-            Out::Load(r) => match r {
-                Err(e) => self.toast(format!("불러오기 실패: {e}")),
-                Ok(Loaded::NoSubs { url, title, duration, live, engine_ready }) => self.chat_whisper_fallback(url, title, duration, live, engine_ready),
-                Ok(l) => self.chat_ready(l),
-            },
+            Out::Load(r) => {
+                if let Some(u) = self.chat.retry_load.take() { self.chat_load(u); return; }
+                match r {
+                    Err(e) if e == yt::CANCELLED => self.chat_sys("불러오기를 멈췄습니다. 주소를 다시 보내면 처음부터 합니다."),
+                    Err(e) => {
+                        let upd = yt::suggests_update(&e);
+                        self.chat_push(M::Err { t: format!("불러오기 실패: {e}") });
+                        if upd { let u = self.chat.last_load_url.clone(); self.chat_push(M::UpdateYt { url: u }); }
+                    }
+                    Ok(Loaded::NoSubs { url, title, duration, live, fresh, engine_ready }) => self.chat_whisper_fallback(url, title, duration, live, fresh, engine_ready),
+                    Ok(l) => self.chat_ready(l),
+                }
+            }
             Out::Whisper(r) => match r {
                 Ok(l) => self.chat_ready(l),
                 Err(e) => { self.chat.after = None; self.chat_sys(if stopped { "자막 만들기를 멈췄습니다.".into() } else { format!("{}로 자막을 만들지 못했습니다: {e}", sermon_shorts::stt::engine_label()) }); }
@@ -865,6 +946,9 @@ impl App {
             Act::UseEditor => { if !self.chat_busy() { if self.chat.video.is_some() { self.chat_reset(); } self.chat_use_editor_video(); } }
             Act::Fit(t) => self.chat_do("length", json!(t)),
             Act::Fix => self.open_ai_connect(),
+            Act::Retry => { if let Some(j) = self.chat.job.as_mut() { if !j.card.stopping { self.chat.retry_load = Some(self.chat.last_load_url.clone()); j.cancel.store(true, Ordering::Relaxed); j.card.stopping = true; j.card.title = "다시 불러오는 중…".into(); } } }
+            Act::UpdateYt(u) => self.chat_update_yt(u),
+            Act::SysCheck => self.open_syscheck(),
             Act::Stop => { if let Some(j) = self.chat.job.as_mut() { j.cancel.store(true, Ordering::Relaxed); j.card.stopping = true; j.card.title = "멈추는 중…".into(); } }
             Act::New => self.chat_reset(),
             Act::Clear => self.chat_clear(),
@@ -911,6 +995,12 @@ impl App {
                 M::Sys { t } => sys_text(ui, t, false),
                 M::CandNote => sys_text(ui, "마음에 드는 후보의 [이 구간으로 만들기]를 누르세요. 길이·다듬기 조건도 함께 적용됩니다.", false),
                 M::Fix => { ui.vertical_centered(|ui| { if ui.add_enabled(!old, egui::Link::new(RichText::new("[AI 연결] 열기").size(12.5))).clicked() { acts.push(Act::Fix); } }); }
+                M::UpdateYt { url } => {
+                    let busy_upd = self.chat.yt_upd.is_some();
+                    sys_text(ui, "유튜브 다운 모듈(yt-dlp) 업데이트가 필요할 수 있습니다.", false);
+                    ui.vertical_centered(|ui| { let b = cq_btn(ui, if busy_upd { "업데이트 중…" } else { "업데이트" }, false, true, true, !old && !busy && !busy_upd); rects.push((format!("update-yt:{i}"), b.rect)); if b.clicked() { acts.push(Act::UpdateYt(url.clone())); } });
+                }
+                M::SysCheck => { ui.vertical_centered(|ui| { let b = cq_btn(ui, "시스템 점검 열기", false, true, true, !old); rects.push((format!("syscheck:{i}"), b.rect)); if b.clicked() { acts.push(Act::SysCheck); } }); }
                 M::UseEditor { t } => {
                     sys_text(ui, t, false);
                     ui.vertical_centered(|ui| { let b = cq_btn(ui, "이 영상으로 대화하기", false, false, true, !old && !busy); rects.push((format!("use-editor:{i}"), b.rect)); if b.clicked() { acts.push(Act::UseEditor); } });
@@ -959,7 +1049,7 @@ impl App {
             }
         }
         if std::mem::take(&mut self.chat.scroll_cands) { if let Some(r) = first_cand_rect { ui.scroll_to_rect(r, Some(egui::Align::TOP)); } }
-        if let Some(job) = &self.chat.job { if draw_card(ui, &job.card, rects) { acts.push(Act::Stop); } }
+        if let Some(job) = &self.chat.job { match draw_card(ui, &job.card, rects) { 1 => acts.push(Act::Stop), 2 => acts.push(Act::Retry), _ => {} } }
     }
 
     fn chat_start_box(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, rects: &mut Vec<(String, egui::Rect)>) {

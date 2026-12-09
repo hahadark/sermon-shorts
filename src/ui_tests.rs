@@ -2361,6 +2361,56 @@ impl App {
                 } else if let Some(n) = next { t.step = n; t.t0 = Instant::now(); }
                 self.test_words = info.to_string();
             }
+            // 유튜브 불러오기 오래 걸림: 가짜 yt-dlp(응답 없음) → '오래 걸립니다' 안내 + [취소]/[다시 불러오기] → 취소하면 yt-dlp 프로세스가 끝나고 창은 그대로 (SS_YTDLP, FAKE_DIR, SS_LOAD_SLOW_SECS)
+            ("ytslow", 0) if t.t0.elapsed().as_secs_f64() > 1.0 => { self.cmd_load_url("https://www.youtube.com/watch?v=vid00000099".into()); t.step = 1; t.t0 = Instant::now(); }
+            ("ytslow", 1) if t.t0.elapsed().as_secs_f64() > 5.5 => {
+                self.test_words = json!({ "beforeCancel": self.test_url_state() }).to_string();
+                shot(ctx, std::env::var("SS_SHOT1").ok().map(PathBuf::from), false);
+                t.step = 2; t.t0 = Instant::now();
+            }
+            ("ytslow", 2) if t.t0.elapsed().as_secs_f64() > 1.0 => {
+                let hb = || std::fs::read_to_string(std::path::Path::new(&std::env::var("FAKE_DIR").unwrap_or_default()).join("heartbeat.txt")).unwrap_or_default();
+                self.test_url_stop();
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap_or(json!({}));
+                info["hbAtCancel"] = json!(hb());
+                self.test_words = info.to_string();
+                t.step = 3; t.t0 = Instant::now();
+            }
+            ("ytslow", 3) if t.t0.elapsed().as_secs_f64() > 1.5 => {
+                let hb = std::fs::read_to_string(std::path::Path::new(&std::env::var("FAKE_DIR").unwrap_or_default()).join("heartbeat.txt")).unwrap_or_default();
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap_or(json!({}));
+                let at = info["hbAtCancel"].as_str().unwrap_or("").to_string();
+                let slow_shown = info["beforeCancel"]["loading"] == true && info["beforeCancel"]["secs"].as_u64().unwrap_or(0) >= crate::ui_chat::load_slow_secs();
+                info["afterCancel"] = self.test_url_state();
+                // 취소한 뒤 심장 박동이 더 이어지면 yt-dlp 가 안 끝난 것 (취소 클릭 직후 한두 번은 더 찍힐 수 있어 1초 뒤 값과 비교)
+                info["hbAfter"] = json!(hb);
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                let hb2 = std::fs::read_to_string(std::path::Path::new(&std::env::var("FAKE_DIR").unwrap_or_default()).join("heartbeat.txt")).unwrap_or_default();
+                let killed = hb == hb2 && !hb.is_empty();
+                info["pass"] = json!(slow_shown && killed && info["afterCancel"]["loading"] == false && self.import.dlg.is_some());
+                info["detail"] = json!({ "slowShown": slow_shown, "killed": killed });
+                if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&info).unwrap()); }
+                shot(ctx, std::env::var("SS_SHOT2").ok().map(PathBuf::from), true);
+                t.step = 9;
+            }
+            // 유튜브 불러오기 실패가 모듈 문제로 보이면 [업데이트] 안내 (가짜 yt-dlp 가 403 을 낸다)
+            ("ytupdate", 0) if t.t0.elapsed().as_secs_f64() > 1.0 => { self.cmd_load_url("https://www.youtube.com/watch?v=vid00000098".into()); t.step = 1; t.t0 = Instant::now(); }
+            ("ytupdate", 1) if t.t0.elapsed().as_secs_f64() > 4.0 => {
+                let st = self.test_url_state();
+                shot(ctx, std::env::var("SS_SHOT1").ok().map(PathBuf::from), false);
+                if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&json!({ "state": st, "pass": st["suggestsUpdate"] == true && st["loading"] == false })).unwrap()); }
+                t.step = 2; t.t0 = Instant::now();
+            }
+            ("ytupdate", 2) if t.t0.elapsed().as_secs_f64() > 1.0 => { ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9; }
+            // 유튜브 자막이 정말 없는 영상: AI 대화에서 불러오면 '이 PC에서 음성 인식으로 자막을 만들까요?' 창
+            ("ytnosubs", 0) if t.t0.elapsed().as_secs_f64() > 1.0 => { self.chat_load("https://www.youtube.com/watch?v=vid00000097".into()); t.step = 1; t.t0 = Instant::now(); }
+            ("ytnosubs", 1) if t.t0.elapsed().as_secs_f64() > 6.0 => {
+                let asked = self.chat.ask_stt.is_some();
+                shot(ctx, std::env::var("SS_SHOT1").ok().map(PathBuf::from), false);
+                if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&json!({ "asked": asked, "pass": asked })).unwrap()); }
+                t.step = 2; t.t0 = Instant::now();
+            }
+            ("ytnosubs", 2) if t.t0.elapsed().as_secs_f64() > 1.0 => { ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9; }
             // 화면 찍기: 다른 창에 가려져도 앱이 그린 그대로 PNG 로 (--test shot --report 경로.png)
             ("shot", 0) if t.t0.elapsed().as_secs_f64() > 5.0 => {
                 let out = t.report.clone(); let c2 = ctx.clone();

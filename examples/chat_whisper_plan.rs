@@ -5,7 +5,7 @@ fn main() {
     let url = std::env::args().nth(1).expect("주소");
     let shared: chat::Shared = Arc::new(Mutex::new(None));
     let t = std::time::Instant::now();
-    let l = chat::load_video(&shared, &url);
+    let l = chat::load_video(&shared, &url, &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
     println!("불러오기 {:.1}초: {}", t.elapsed().as_secs_f64(), match &l { Ok(chat::Loaded::Ready { words, .. }) => format!("자막 {words}단어"), Ok(chat::Loaded::NoSubs { .. }) => "자막 없음 → 위스퍼".into(), Err(e) => e.clone() });
     if matches!(l, Ok(chat::Loaded::NoSubs { .. })) {
         let t = std::time::Instant::now();

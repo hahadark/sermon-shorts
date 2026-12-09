@@ -5,7 +5,7 @@ fn main() {
     let url = std::env::args().nth(1).expect("주소");
     let shared: chat::Shared = Arc::new(Mutex::new(None));
     let t = std::time::Instant::now();
-    let l = chat::load_video(&shared, &url);
+    let l = chat::load_video(&shared, &url, &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
     println!("불러오기 {:.1}초: {:?}", t.elapsed().as_secs_f64(), l.as_ref().map(|x| match x { chat::Loaded::Ready { title, words, .. } => format!("{title} {words}단어"), chat::Loaded::NoSubs { title, .. } => format!("자막 없음 {title}") }));
     let prefs = serde_json::json!({ "length": 90, "tight": true, "filler": true, "questions": true, "notices": true, "gaps": true, "ending": true, "count": 3 });
     let (_, text) = sermon_shorts::chat_plan::action_request("recommend", &prefs, &serde_json::Value::Null).unwrap();

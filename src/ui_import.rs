@@ -23,6 +23,12 @@ pub(crate) struct UrlDlg {
     pub info: Option<Result<yt::Formats, String>>,
     rx: Option<Receiver<(String, Result<yt::Formats, String>)>>,
     focus: bool,
+    /// 지금 불러오는 일을 멈추는 깃발 · 시작한 때
+    cancel: yt::Cancel,
+    t0: Option<Instant>,
+    /// yt-dlp 업데이트 중 (끝나면 글, 자동으로 다시 불러온다)
+    upd: Option<Receiver<(bool, String)>>,
+    upd_note: String,
 }
 
 pub(crate) struct Picker {
@@ -39,7 +45,12 @@ pub(crate) struct Picker {
     end_buf: String,
     pub full: bool,
     pub subs: Option<Result<Option<Vec<yt::SubLine>>, String>>,
-    subs_rx: Option<Receiver<Result<Option<Vec<yt::SubLine>>, String>>>,
+    subs_rx: Option<Receiver<(Result<Option<Vec<yt::SubLine>>, String>, bool)>>,
+    /// 자막 받기를 멈추는 깃발 · 방송 직후라 자동 자막이 아직일 수 있나 · 모듈 업데이트 중 · 안내 글
+    subs_cancel: yt::Cancel,
+    subs_fresh: bool,
+    subs_upd: Option<Receiver<(bool, String)>>,
+    subs_note: String,
     last_active: Option<usize>,
     pub ok: bool,
 }
@@ -47,6 +58,14 @@ pub(crate) struct Picker {
 pub(crate) struct FetchDlg { title: String, prog: Shared<(f64, String)>, rx: Receiver<Result<yt::Fetched, String>>, url: String, start: f64, end: f64, full: bool, src_title: String, src_dur: f64 }
 
 pub(crate) struct TransDlg { pub path: PathBuf, offset: f64, pub range: String, pub running: bool, prog: Shared<(f64, String)>, rx: Option<Receiver<Result<Value, String>>>, cancel: Arc<AtomicBool>, pub err: String, auto: bool }
+
+impl UrlDlg {
+    fn new(url: String, edited: Option<Instant>, focus: bool) -> UrlDlg { UrlDlg { url, asked: String::new(), edited, info: None, rx: None, focus, cancel: yt::never(), t0: None, upd: None, upd_note: String::new() } }
+    /// 지금 불러오는 yt-dlp 를 끝낸다
+    pub(crate) fn stop_load(&mut self) { self.cancel.store(true, Ordering::Relaxed); self.rx = None; self.t0 = None; }
+    /// 주소를 처음부터 다시 불러오게 한다
+    fn reload(&mut self) { self.stop_load(); self.info = None; self.asked.clear(); self.edited = Some(Instant::now() - std::time::Duration::from_secs(1)); }
+}
 
 fn fmt(t: f64) -> String { edl::format_time(t, false) }
 
@@ -63,7 +82,7 @@ fn modal_frame() -> egui::Frame {
     egui::Frame::new().fill(style::PANEL).corner_radius(CornerRadius::same(24)).inner_margin(egui::Margin::symmetric(28, 26))
         .shadow(egui::epaint::Shadow { offset: [0, 30], blur: 80, spread: 0, color: Color32::from_rgba_unmultiplied(15, 23, 42, 71) })
 }
-fn modal<R>(ctx: &egui::Context, id: &str, width: f32, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn modal<R>(ctx: &egui::Context, id: &str, width: f32, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let mr = egui::Modal::new(egui::Id::unique(id)).frame(modal_frame()).backdrop_color(Color32::from_rgba_unmultiplied(15, 23, 42, 97)).show(ctx, |ui| {
         ui.set_width(width);
         ui.label(RichText::new(title).size(20.8).family(style::bold()).color(style::TEXT));
@@ -75,12 +94,12 @@ fn modal<R>(ctx: &egui::Context, id: &str, width: f32, title: &str, body: impl F
 }
 fn label(ui: &mut egui::Ui, text: &str) { ui.label(RichText::new(text).size(14.4).family(style::semi()).color(style::MUTED)); ui.add_space(6.0); }
 /// 기존 .ss-btn (취소: 흰 바탕 · 기본: 파랑)
-fn btn(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> egui::Response {
+pub(crate) fn btn(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> egui::Response {
     let (fill, color, stroke) = if primary { (if enabled { style::PRIMARY } else { PRIMARY_OFF }, Color32::WHITE, Stroke::NONE) } else { (Color32::WHITE, style::TEXT, Stroke::new(1.0, style::BORDER_STRONG)) };
     let b = egui::Button::new(RichText::new(text).size(15.2).color(color)).fill(fill).stroke(stroke).corner_radius(CornerRadius::same(4)).min_size(egui::vec2(0.0, 36.0));
     ui.scope(|ui| { ui.spacing_mut().button_padding = egui::vec2(20.0, 8.0); if !enabled { ui.disable(); ui.style_mut().visuals.disabled_alpha = 1.0; } ui.add(b) }).inner
 }
-fn actions(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn actions(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(24.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.spacing_mut().item_spacing.x = 12.0; add(ui); });
 }
@@ -123,13 +142,13 @@ impl App {
     /// 파일 → 유튜브에서 가져오기 (Ctrl+U)
     pub(crate) fn cmd_youtube(&mut self) {
         if self.import.dlg.is_some() { return; }
-        self.import.dlg = Some(Dlg::Url(UrlDlg { url: String::new(), asked: String::new(), edited: None, info: None, rx: None, focus: true }));
+        self.import.dlg = Some(Dlg::Url(UrlDlg::new(String::new(), None, true)));
     }
     /// 주소를 넣은 채로 가져오기 창 (AI 편집 대화의 [불러오기], 시험)
     pub(crate) fn cmd_load_url(&mut self, url: String) {
         if url.trim().is_empty() { self.toast("유튜브 주소를 넣어 주세요"); return; }
         if self.import.dlg.is_some() { return; }
-        self.import.dlg = Some(Dlg::Url(UrlDlg { url, asked: String::new(), edited: Some(Instant::now() - std::time::Duration::from_secs(1)), info: None, rx: None, focus: false }));
+        self.import.dlg = Some(Dlg::Url(UrlDlg::new(url, Some(Instant::now() - std::time::Duration::from_secs(1)), false)));
     }
     /// 자막 → 자막 만들기 (음성 인식)
     pub(crate) fn cmd_transcribe(&mut self) {
@@ -159,21 +178,27 @@ impl App {
 
     // ---------------- 1) 유튜브에서 가져오기 (주소) ----------------
     fn url_dialog(&mut self, ctx: &egui::Context, mut d: UrlDlg) -> Option<Dlg> {
-        if let Some(rx) = &d.rx { if let Ok((u, r)) = rx.try_recv() { d.rx = None; if u == d.url.trim() { d.info = Some(r); } } }
+        if let Some(rx) = &d.rx { if let Ok((u, r)) = rx.try_recv() { d.rx = None; d.t0 = None; if u == d.url.trim() { d.info = Some(r); } } }
+        if let Some(rx) = &d.upd { if let Ok((ok, msg)) = rx.try_recv() { d.upd = None; d.upd_note = msg; if ok { d.reload(); } } }
         // 쓰기를 멈추고 0.4초 뒤 영상 정보 (기존 debounce 400ms)
         if d.edited.is_some_and(|t| t.elapsed().as_millis() >= 400) {
             d.edited = None;
             let u = d.url.trim().to_string();
-            if yt::parse_youtube_url(&u).is_none() { d.info = None; d.rx = None; d.asked.clear(); }
+            if yt::parse_youtube_url(&u).is_none() { d.stop_load(); d.info = None; d.asked.clear(); }
             else if u != d.asked || d.info.is_none() && d.rx.is_none() {
+                d.stop_load();
                 d.asked = u.clone(); d.info = None;
+                d.cancel = yt::never(); d.t0 = Some(Instant::now());
                 let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || { let r = yt::resolve_formats(&u, false); let _ = tx.send((u, r)); });
+                let c = d.cancel.clone();
+                std::thread::spawn(move || { let r = yt::resolve_formats_c(&u, false, &c); let _ = tx.send((u, r)); });
                 d.rx = Some(rx);
             }
         }
         let recent = yt::recent_list(&self.settings);
-        let (mut close, mut go, mut pick) = (false, false, None::<String>);
+        let (mut close, mut go, mut pick, mut stop, mut retry, mut upd) = (false, false, None::<String>, false, false, false);
+        let slow = d.t0.is_some_and(|t| t.elapsed().as_secs() >= crate::ui_chat::load_slow_secs());
+        let secs = d.t0.map(|t| t.elapsed().as_secs()).unwrap_or(0);
         let ready = matches!(d.info, Some(Ok(_))) && d.rx.is_none();
         modal(ctx, "yt-url", MODAL_W, "유튜브에서 가져오기", |ui| {
             label(ui, "유튜브 주소");
@@ -203,20 +228,49 @@ impl App {
                 ui.add_space(4.0);
             }
             ui.add_space(16.0);
-            if d.rx.is_some() { info_box(ui, |ui| { ui.label(RichText::new("영상 정보를 불러오는 중…").size(14.4).color(INFO_TEXT)); }); }
+            if d.upd.is_some() { info_box(ui, |ui| { ui.label(RichText::new("유튜브 다운 모듈(yt-dlp)을 최신으로 받는 중…").size(14.4).color(INFO_TEXT)); }); }
+            else if d.rx.is_some() {
+                info_box(ui, |ui| {
+                    ui.label(RichText::new(format!("영상 정보를 불러오는 중… ({secs}초)")).size(14.4).color(INFO_TEXT));
+                    if slow { ui.add_space(4.0); ui.label(RichText::new("오래 걸립니다 — 유튜브 응답이 늦거나 막혔을 수 있어요.").size(13.6).color(style::WARN)); }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if btn(ui, "불러오기 취소", false, true).clicked() { stop = true; }
+                        if slow && btn(ui, "다시 불러오기", true, true).clicked() { retry = true; }
+                    });
+                });
+            }
             else { match &d.info {
                 Some(Ok(i)) => info_box(ui, |ui| { ui.label(RichText::new(&i.title).size(14.4).family(style::bold()).color(INFO_TEXT)); ui.label(RichText::new(format!("길이: {}", fmt(i.duration))).size(14.4).color(INFO_TEXT)); }),
-                Some(Err(e)) => info_box(ui, |ui| { ui.label(RichText::new(format!("정보를 불러오지 못했습니다: {e}")).size(14.4).color(INFO_TEXT)); }),
+                Some(Err(e)) => info_box(ui, |ui| {
+                    ui.label(RichText::new(format!("정보를 불러오지 못했습니다: {e}")).size(14.4).color(INFO_TEXT));
+                    ui.add_space(8.0);
+                    if yt::suggests_update(e) { ui.label(RichText::new("유튜브 다운 모듈(yt-dlp) 업데이트가 필요할 수 있습니다.").size(13.6).color(style::WARN)); ui.add_space(4.0); }
+                    ui.horizontal(|ui| {
+                        if yt::suggests_update(e) && btn(ui, "업데이트", true, true).clicked() { upd = true; }
+                        if btn(ui, "다시 불러오기", false, true).clicked() { retry = true; }
+                    });
+                }),
                 None => {}
             } }
+            if !d.upd_note.is_empty() { ui.label(RichText::new(&d.upd_note).size(13.6).color(PROG_TEXT)); ui.add_space(8.0); }
             actions(ui, |ui| {
                 if btn(ui, "불러오기", true, ready).clicked() && ready { go = true; }
                 if btn(ui, "취소", false, true).clicked() { close = true; }
             });
         });
         if escape(ctx) { close = true; }
+        if stop { d.stop_load(); d.asked.clear(); }
+        if retry { d.upd_note.clear(); d.reload(); }
+        if upd && d.upd.is_none() {
+            d.upd_note.clear();
+            let before = yt::ytdlp_version();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || { let _ = tx.send(sermon_shorts::syscheck::update_ytdlp_report(&before)); });
+            d.upd = Some(rx);
+        }
         if let Some(u) = pick { d.url = u; d.asked.clear(); d.edited = Some(Instant::now() - std::time::Duration::from_secs(1)); }
-        if close { return None; }
+        if close { d.stop_load(); return None; }
         if go {
             if let Some(Ok(info)) = d.info.take() {
                 let url = d.url.trim().to_string();
@@ -239,15 +293,30 @@ impl App {
             std::thread::spawn(move || { let _ = tx.send(media::probe(Path::new(&u)).map_err(|e| e.to_string())); });
             rx
         });
+        let subs_cancel = yt::never();
+        let rx = Self::spawn_subs(&url, &subs_cancel);
+        Picker { subs_cancel, subs_fresh: false, subs_upd: None, subs_note: String::new(), start_buf: fmt(start), end_buf: fmt(end), url, preview_err: if info.preview.is_none() { Some("미리보기가 없습니다".into()) } else { None }, info, player: Player::default(), probe_rx, first_seek, tex: None, start, end, full: false, subs: None, subs_rx: Some(rx), last_active: None, ok: false }
+    }
+
+    /// 유튜브 자막 받기 (미리보기용). 정말 없음(Ok(None)) · 받지 못함(Err)을 구분해서 보낸다
+    fn spawn_subs(url: &str, cancel: &yt::Cancel) -> Receiver<(Result<Option<Vec<yt::SubLine>>, String>, bool)> {
         let (tx, rx) = std::sync::mpsc::channel();
-        let u2 = url.clone();
-        std::thread::spawn(move || { let _ = tx.send(yt::fetch_auto_subs(&u2)); });
-        Picker { start_buf: fmt(start), end_buf: fmt(end), url, preview_err: if info.preview.is_none() { Some("미리보기가 없습니다".into()) } else { None }, info, player: Player::default(), probe_rx, first_seek, tex: None, start, end, full: false, subs: None, subs_rx: Some(rx), last_active: None, ok: false }
+        let (u, c) = (url.to_string(), cancel.clone());
+        std::thread::spawn(move || {
+            let r = match yt::fetch_subs(&u, &c) {
+                Ok(yt::Subs::Found(j)) => (Ok(Some(yt::parse_json3(&j))), false),
+                Ok(yt::Subs::Missing { fresh_live }) => (Ok(None), fresh_live),
+                Err(e) => (Err(e), false),
+            };
+            let _ = tx.send(r);
+        });
+        rx
     }
 
     // ---------------- 2) 구간 고르기 ----------------
     fn picker_dialog(&mut self, ctx: &egui::Context, mut p: Box<Picker>) -> Option<Dlg> {
-        if let Some(rx) = &p.subs_rx { if let Ok(r) = rx.try_recv() { p.subs_rx = None; p.subs = Some(r); } }
+        if let Some(rx) = &p.subs_rx { if let Ok((r, fresh)) = rx.try_recv() { p.subs_rx = None; p.subs = Some(r); p.subs_fresh = fresh; } }
+        if let Some(rx) = &p.subs_upd { if let Ok((ok, msg)) = rx.try_recv() { p.subs_upd = None; p.subs_note = msg; if ok { p.subs = None; p.subs_cancel = yt::never(); p.subs_rx = Some(Self::spawn_subs(&p.url, &p.subs_cancel)); } } }
         if let Some(rx) = &p.probe_rx {
             if let Ok(r) = rx.try_recv() {
                 p.probe_rx = None;
@@ -263,6 +332,7 @@ impl App {
         let t = if p.player.path.is_some() { p.player.out_t } else { 0.0 };
         let playing = p.player.playing();
         let (mut close, mut ok, mut seek, mut toggle) = (false, false, None::<f64>, false);
+        let (mut subs_upd, mut subs_retry) = (false, false);
         let set_label = |p: &mut Picker| { p.start_buf = fmt(p.start); p.end_buf = fmt(p.end); };
         modal(ctx, "yt-picker", WIDE_W, "구간 고르기", |ui| {
             ui.horizontal_top(|ui| {
@@ -324,6 +394,7 @@ impl App {
                     ui.vertical(|ui| {
                     let msg = |ui: &mut egui::Ui, s: &str| { ui.add_space(20.0); ui.vertical_centered(|ui| ui.label(RichText::new(s).size(14.4).color(style::FAINT))); };
                     match &p.subs {
+                        None if p.subs_upd.is_some() => msg(ui, "유튜브 다운 모듈(yt-dlp)을 최신으로 받는 중…"),
                         None => msg(ui, "자막 불러오는 중…"),
                         Some(Ok(Some(lines))) if !lines.is_empty() => {
                             let active = lines.iter().position(|l| t >= l.start && t <= l.end);
@@ -355,8 +426,27 @@ impl App {
                             p.last_active = active;
                             if let Some(s) = clicked { seek = Some(s); if !playing { toggle = true; } }
                         }
-                        _ => msg(ui, "자막이 없습니다."),
+                        Some(Err(e)) => {
+                            ui.add_space(14.0);
+                            ui.vertical_centered(|ui| { ui.set_max_width(270.0); ui.add(egui::Label::new(RichText::new(format!("유튜브 자막을 받지 못했습니다: {e}")).size(13.6).color(style::TEXT2)).wrap()); });
+                            ui.add_space(6.0);
+                            if yt::suggests_update(e) { ui.vertical_centered(|ui| { ui.set_max_width(270.0); ui.add(egui::Label::new(RichText::new("유튜브 다운 모듈(yt-dlp) 업데이트가 필요할 수 있습니다.").size(13.6).color(style::WARN)).wrap()); }); ui.add_space(6.0); }
+                            ui.vertical_centered(|ui| { ui.horizontal(|ui| {
+                                if yt::suggests_update(e) && btn(ui, "업데이트", true, true).clicked() { subs_upd = true; }
+                                if btn(ui, "다시 받기", false, true).clicked() { subs_retry = true; }
+                            }); });
+                        }
+                        Some(Ok(_)) => {
+                            ui.add_space(14.0);
+                            ui.vertical_centered(|ui| { ui.set_max_width(270.0);
+                                ui.add(egui::Label::new(RichText::new("이 영상에는 유튜브 자막이 없습니다.").size(14.4).family(style::bold()).color(style::TEXT2)).wrap());
+                                ui.add_space(4.0);
+                                ui.add(egui::Label::new(RichText::new("구간을 가져오면 이 PC에서 음성 인식으로 자막을 만듭니다.").size(13.6).color(style::MUTED)).wrap());
+                                if p.subs_fresh { ui.add_space(4.0); ui.add(egui::Label::new(RichText::new("방송이 끝난 지 얼마 안 돼 유튜브가 자동 자막을 아직 만드는 중일 수 있습니다. 기다렸다가 다시 열어도 됩니다.").size(13.0).color(style::WARN)).wrap()); }
+                            });
+                        }
                     }
+                    if !p.subs_note.is_empty() { ui.add_space(6.0); ui.vertical_centered(|ui| { ui.set_max_width(270.0); ui.add(egui::Label::new(RichText::new(&p.subs_note).size(12.5).color(PROG_TEXT)).wrap()); }); }
                     });
                 });
             });
@@ -380,7 +470,15 @@ impl App {
             if let Some(s) = seek { p.player.seek(s); }
             if toggle { p.player.toggle(); }
         } else if let Some(s) = seek { p.first_seek = Some(s); }
-        if close { p.player.stop(); return None; }
+        if subs_upd && p.subs_upd.is_none() {
+            p.subs_note.clear(); p.subs = None;
+            let before = yt::ytdlp_version();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || { let _ = tx.send(sermon_shorts::syscheck::update_ytdlp_report(&before)); });
+            p.subs_upd = Some(rx);
+        }
+        if subs_retry { p.subs_note.clear(); p.subs = None; p.subs_cancel = yt::never(); p.subs_rx = Some(Self::spawn_subs(&p.url, &p.subs_cancel)); }
+        if close { p.subs_cancel.store(true, Ordering::Relaxed); p.player.stop(); return None; }
         if ok {
             if p.end <= p.start { self.toast("구간이 올바르지 않습니다."); return Some(Dlg::Picker(p)); }
             p.player.stop();
@@ -621,4 +719,15 @@ impl App {
             _ => Some(Dlg::Recover(r)),
         }
     }
+}
+impl App {
+    /// 시험: 주소 불러오기 창의 상태 (취소·업데이트 단추 시험)
+    pub(crate) fn test_url_state(&self) -> Value {
+        match &self.import.dlg {
+            Some(Dlg::Url(d)) => json!({ "loading": d.rx.is_some(), "secs": d.t0.map(|t| t.elapsed().as_secs()), "err": match &d.info { Some(Err(e)) => json!(e), _ => Value::Null }, "suggestsUpdate": matches!(&d.info, Some(Err(e)) if yt::suggests_update(e)), "note": d.upd_note }),
+            None => json!({ "open": false }),
+            _ => json!({ "other": true }),
+        }
+    }
+    pub(crate) fn test_url_stop(&mut self) { if let Some(Dlg::Url(d)) = &mut self.import.dlg { d.stop_load(); } }
 }

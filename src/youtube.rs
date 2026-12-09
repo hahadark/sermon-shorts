@@ -4,7 +4,8 @@ use crate::theme;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const ASSET: &str = if cfg!(windows) { "yt-dlp.exe" } else if cfg!(target_os = "macos") { "yt-dlp_macos" } else { "yt-dlp" };
 const CHUNK: u64 = 9_000_000;
@@ -22,6 +23,8 @@ pub fn managed_ytdlp() -> PathBuf { runtime_dir().join("bin").join(exe("yt-dlp")
 
 /// yt-dlp 경로: 앱이 관리하는 최신본 → 앱 자료 bin → PATH
 pub fn ytdlp_path() -> PathBuf {
+    // 시험용: 가짜 yt-dlp 로 바꿔 끼운다
+    if let Ok(p) = std::env::var("SS_YTDLP") { if !p.is_empty() { return PathBuf::from(p); } }
     let m = managed_ytdlp();
     if m.exists() { return m; }
     let b = crate::assets_dir().join("bin").join(exe("yt-dlp"));
@@ -113,6 +116,7 @@ pub fn yt_error(code: i32, stderr: &str) -> String {
         else if low.contains("sign in to confirm") { "유튜브가 로그인 확인을 요구합니다. 잠시 뒤 다시 해 주세요" }
         else if last.contains("403") { "유튜브가 다운로드를 거부했습니다(403). 다운로드 프로그램을 최신으로 바꿨는데도 안 되면 잠시 뒤 다시 해 주세요" }
         else if low.contains("not a valid url") || low.contains("unsupported url") || low.contains("incomplete youtube id") { "유튜브 주소가 올바르지 않습니다" }
+        else if low.contains("requested format") || low.contains("no video formats") || low.contains("nsig") || low.contains("unable to extract") { "유튜브의 영상 형식 정보를 읽지 못했습니다(다운로드 모듈이 오래됐을 수 있습니다)" }
         else if low.contains("unavailable") || low.contains("not available") { "이 영상을 볼 수 없습니다(삭제됐거나 지역 제한)" }
         else { "유튜브에서 영상을 받지 못했습니다" };
     if last.is_empty() { format!("{msg} (코드 {code})") } else { format!("{msg} (자세히: {})", last.chars().take(160).collect::<String>()) }
@@ -136,12 +140,47 @@ fn js_runtime_args() -> Vec<String> {
 pub struct YtErr { pub msg: String, pub stderr: String }
 impl std::fmt::Display for YtErr { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}", self.msg) } }
 
-fn run_ytdlp_once(args: &[String]) -> Result<String, YtErr> {
+/// 하던 일을 중간에 멈추게 하는 깃발 (켜지면 yt-dlp 프로세스를 끝낸다)
+pub type Cancel = Arc<AtomicBool>;
+/// 멈춘 일의 오류 글 (화면은 이 글을 보면 '실패'가 아니라 '멈춤'으로 보여 준다)
+pub const CANCELLED: &str = "취소했습니다.";
+pub fn never() -> Cancel { Arc::new(AtomicBool::new(false)) }
+
+/// 프로세스와 그 자식들을 끝낸다 (PyInstaller 로 묶인 yt-dlp.exe 는 자식 프로세스가 따로 돈다)
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    { let _ = crate::media::command_path(Path::new("taskkill")).args(["/PID", &child.id().to_string(), "/T", "/F"]).stdin(std::process::Stdio::null()).output(); }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn run_ytdlp_once(args: &[String]) -> Result<String, YtErr> { run_ytdlp_c(args, &never()) }
+
+/// yt-dlp 한 번 실행. cancel 이 켜지면 프로세스를 끝내고 CANCELLED 로 돌아온다
+fn run_ytdlp_c(args: &[String], cancel: &Cancel) -> Result<String, YtErr> {
     let mut all = js_runtime_args();
+    all.extend(["--socket-timeout".to_string(), "30".to_string()]);
     all.extend(args.iter().cloned());
-    let out = crate::media::command_path(&ytdlp_path()).args(&all).stdin(std::process::Stdio::null()).output().map_err(|e| YtErr { msg: format!("yt-dlp 를 실행하지 못했습니다: {e}"), stderr: String::new() })?;
-    let err = String::from_utf8_lossy(&out.stderr).to_string();
-    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).to_string()) } else { Err(YtErr { msg: yt_error(out.status.code().unwrap_or(-1), &err), stderr: err }) }
+    if cancel.load(Ordering::Relaxed) { return Err(YtErr { msg: CANCELLED.into(), stderr: String::new() }); }
+    let mut child = crate::media::command_path(&ytdlp_path()).args(&all).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| YtErr { msg: format!("yt-dlp 를 실행하지 못했습니다: {e}"), stderr: String::new() })?;
+    let mut so = child.stdout.take().unwrap();
+    let mut se = child.stderr.take().unwrap();
+    let h_out = std::thread::spawn(move || { let mut b = vec![]; let _ = so.read_to_end(&mut b); b });
+    let h_err = std::thread::spawn(move || { let mut b = vec![]; let _ = se.read_to_end(&mut b); b });
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {}
+            Err(e) => return Err(YtErr { msg: format!("yt-dlp 를 실행하지 못했습니다: {e}"), stderr: String::new() }),
+        }
+        if cancel.load(Ordering::Relaxed) { kill_tree(&mut child); let _ = h_out.join(); let _ = h_err.join(); return Err(YtErr { msg: CANCELLED.into(), stderr: String::new() }); }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    };
+    let out = h_out.join().unwrap_or_default();
+    let err = String::from_utf8_lossy(&h_err.join().unwrap_or_default()).to_string();
+    // 오류 없이 끝났어도 '서명 풀이 실패'(JS 실행기와 yt-dlp 가 안 맞음 → 영상 형식 일부 빠짐) 경고가 있으면 기억해 둔다
+    if status.success() && regex::Regex::new(r"challenge solving failed|Signature solving failed").unwrap().is_match(&err) { SOLVER_WARN.store(true, Ordering::Relaxed); }
+    if status.success() { Ok(String::from_utf8_lossy(&out).to_string()) } else { Err(YtErr { msg: yt_error(status.code().unwrap_or(-1), &err), stderr: err }) }
 }
 
 fn state_file() -> PathBuf { cache_dir().join("ytdlp-update.json") }
@@ -164,8 +203,19 @@ fn download_latest(dest: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Check { Daily, Gap, Now }
+
 /// 관리용 yt-dlp 준비·업데이트 (하루에 한 번, force 면 10분 간격). → 바뀌었는지
-pub fn ensure_ytdlp(force: bool) -> anyhow::Result<bool> {
+pub fn ensure_ytdlp(force: bool) -> anyhow::Result<bool> { ensure_ytdlp_mode(if force { Check::Gap } else { Check::Daily }) }
+/// 사용자가 [업데이트]를 눌렀을 때: 간격 없이 바로 확인. → 바뀌었는지
+pub fn update_ytdlp_now() -> anyhow::Result<bool> { ensure_ytdlp_mode(Check::Now) }
+
+static SESSION_UPDATED: AtomicBool = AtomicBool::new(false);
+static SOLVER_WARN: AtomicBool = AtomicBool::new(false);
+
+fn ensure_ytdlp_mode(mode: Check) -> anyhow::Result<bool> {
+    if std::env::var("SS_YTDLP").is_ok() { return Ok(false); } // 시험용 가짜 yt-dlp 는 업데이트하지 않는다
     static RUNNING: Mutex<()> = Mutex::new(());
     let _g = RUNNING.lock().unwrap();
     let dest = managed_ytdlp();
@@ -178,24 +228,58 @@ pub fn ensure_ytdlp(force: bool) -> anyhow::Result<bool> {
     }
     let before = version_of(&dest);
     let since = now_ms().saturating_sub(st["checkedAt"].as_u64().unwrap_or(0));
-    let due = !fresh && if force { since > MIN_FORCE_GAP_MS } else { since > DAY_MS };
+    let due = !fresh && match mode { Check::Now => true, Check::Gap => since > MIN_FORCE_GAP_MS, Check::Daily => since > DAY_MS };
     let write = |v: &str, at: u64| { let _ = std::fs::create_dir_all(cache_dir()); let _ = std::fs::write(state_file(), serde_json::to_string_pretty(&json!({ "checkedAt": at, "version": v })).unwrap()); };
     if !due { if fresh || st["version"].is_null() { write(&before, if fresh { now_ms() } else { st["checkedAt"].as_u64().unwrap_or(0) }); } return Ok(fresh); }
     let r = crate::media::command_path(&dest).arg("-U").output();
     let mut after = version_of(&dest);
-    if (r.as_ref().map(|o| !o.status.success()).unwrap_or(true) && after == before) || after.is_empty() {
-        if download_latest(&dest).is_ok() { after = version_of(&dest); }
+    let mut ok = r.as_ref().map(|o| o.status.success()).unwrap_or(false);
+    if (!ok && after == before) || after.is_empty() {
+        if download_latest(&dest).is_ok() { after = version_of(&dest); ok = !after.is_empty(); }
     }
-    write(&after, now_ms());
+    // 확인에 실패했으면(인터넷 끊김 등) 확인한 시각을 남기지 않는다: 다음 실행 때 다시 확인한다
+    if ok { write(&after, now_ms()); }
+    if after != before { SESSION_UPDATED.store(true, Ordering::Relaxed); }
     Ok(after != before)
 }
 
+/// 앱을 켤 때 백그라운드에서 하루 한 번 yt-dlp 최신 여부 확인 (관리용 yt-dlp 가 이미 있을 때만. 시험·개발 실행에서는 안 함)
+pub fn spawn_daily_check() {
+    if std::env::var("SS_NO_UPDATE").is_ok() || std::env::var("SS_TEST_YTFAKE").is_ok() || std::env::var("SS_YTDLP").is_ok() { return; }
+    if !managed_ytdlp().exists() { return; }
+    std::thread::spawn(|| { let _ = ensure_ytdlp(false); });
+}
+
+/// 관리용 yt-dlp 판(YYYY.MM.DD)이 몇 날 지났는지 (모르면 None)
+pub fn version_age_days(version: &str, today_days: i64) -> Option<i64> {
+    let c = regex::Regex::new(r"^(\d{4})\.(\d{2})\.(\d{2})").unwrap().captures(version.trim())?;
+    Some(today_days - days_from_civil(c[1].parse().ok()?, c[2].parse().ok()?, c[3].parse().ok()?))
+}
+fn ytdlp_age_days() -> Option<i64> { version_age_days(&ytdlp_version(), (now_ms() / 86_400_000) as i64) }
+
+/// 이 오류가 yt-dlp(유튜브 다운 모듈) 문제로 보이는지: 오래된 yt-dlp 오류 글, 403, 형식 추출 실패, 자막이 목록에는 있는데 못 받음.
+/// age_days: 지금 yt-dlp 가 나온 지 며칠 (일반적인 실패 글일 때 30일이 넘었으면 모듈 탓으로 본다)
+pub fn suggests_update_with(err: &str, age_days: Option<i64>) -> bool {
+    if err == CANCELLED || err.is_empty() { return false; }
+    let low = err.to_lowercase();
+    if low.contains("private video") || low.contains("비공개") || low.contains("올바르지 않") { return false; }
+    if is_stale_error(err) || err.contains("(403)") || err.contains("목록에는 있는데") || err.contains("다운로드 모듈") { return true; }
+    err.contains("받지 못했습니다") && age_days.is_some_and(|d| d >= 30)
+}
+pub fn suggests_update(err: &str) -> bool { suggests_update_with(err, ytdlp_age_days()) }
+
 /// yt-dlp 작업을 하고, 오래된 yt-dlp 오류면 최신으로 바꾼 뒤 한 번 더
-pub fn with_update_retry<T>(f: impl Fn() -> Result<T, YtErr>) -> Result<T, String> {
-    if !managed_ytdlp().exists() { let _ = ensure_ytdlp(false); }
+pub fn with_update_retry<T>(f: impl Fn() -> Result<T, YtErr>) -> Result<T, String> { with_update_retry_c(&never(), f) }
+pub fn with_update_retry_c<T>(cancel: &Cancel, f: impl Fn() -> Result<T, YtErr>) -> Result<T, String> {
+    if !managed_ytdlp().exists() && std::env::var("SS_YTDLP").is_err() { let _ = ensure_ytdlp(false); }
     match f() {
-        Ok(v) => Ok(v),
+        Ok(v) => {
+            // 서명 풀이 경고가 있었으면 뒤에서 조용히 최신으로 바꿔 둔다 (다음 일부터 적용)
+            if SOLVER_WARN.swap(false, Ordering::Relaxed) && !SESSION_UPDATED.load(Ordering::Relaxed) && std::env::var("SS_YTDLP").is_err() { std::thread::spawn(|| { let _ = ensure_ytdlp(true); }); }
+            Ok(v)
+        }
         Err(e) => {
+            if e.msg == CANCELLED || cancel.load(Ordering::Relaxed) { return Err(CANCELLED.into()); }
             if !is_stale_error(&format!("{}\n{}", e.stderr, e.msg)) { return Err(e.msg); }
             match ensure_ytdlp(true) { Ok(true) => f().map_err(|e| e.msg), _ => Err(e.msg) }
         }
@@ -209,11 +293,15 @@ pub struct Info { pub id: String, pub title: String, pub duration: f64, pub uplo
 impl Info { /// 라이브가 아직 진행 중이거나 예정 (소리를 받을 수 없다)
     pub fn live_now(&self) -> bool { self.live_status == "is_live" || self.live_status == "is_upcoming" } }
 
-pub fn fetch_info(url: &str) -> Result<Info, String> {
-    let out = with_update_retry(|| run_ytdlp_once(&["-J".into(), "--no-playlist".into(), "--".into(), url.into()]))?;
-    let j: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    Ok(Info { id: j["id"].as_str().unwrap_or("").into(), title: j["title"].as_str().unwrap_or("").into(), duration: j["duration"].as_f64().unwrap_or(0.0), upload_date: j["upload_date"].as_str().unwrap_or("").into(), description: j["description"].as_str().unwrap_or("").into(), uploader: j["uploader"].as_str().or(j["channel"].as_str()).unwrap_or("").into(), live_status: j["live_status"].as_str().unwrap_or("").into() })
+pub fn info_of(j: &Value) -> Info {
+    Info { id: j["id"].as_str().unwrap_or("").into(), title: j["title"].as_str().unwrap_or("").into(), duration: j["duration"].as_f64().unwrap_or(0.0), upload_date: j["upload_date"].as_str().unwrap_or("").into(), description: j["description"].as_str().unwrap_or("").into(), uploader: j["uploader"].as_str().or(j["channel"].as_str()).unwrap_or("").into(), live_status: j["live_status"].as_str().unwrap_or("").into() }
 }
+pub fn fetch_info_json(url: &str, cancel: &Cancel) -> Result<Value, String> {
+    let out = with_update_retry_c(cancel, || run_ytdlp_c(&["-J".into(), "--no-playlist".into(), "--".into(), url.into()], cancel))?;
+    serde_json::from_str(&out).map_err(|e| e.to_string())
+}
+pub fn fetch_info(url: &str) -> Result<Info, String> { fetch_info_c(url, &never()) }
+pub fn fetch_info_c(url: &str, cancel: &Cancel) -> Result<Info, String> { Ok(info_of(&fetch_info_json(url, cancel)?)) }
 
 #[derive(Clone, Debug)]
 pub struct SubLine { pub start: f64, pub end: f64, pub text: String }
@@ -232,24 +320,81 @@ pub fn parse_json3(content: &Value) -> Vec<SubLine> {
     lines
 }
 
+/// 자막 한 줄이라도 들어 있는 json3 인가 (빈·깨진 파일이면 false)
+pub fn json3_usable(j: &Value) -> bool { !parse_json3(j).is_empty() }
+
+/// yt-dlp -J 가 알려 준 한국어 자막 목록 (직접 올린 것 · 자동 생성)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KoTracks { pub manual: Vec<String>, pub auto: Vec<String> }
+fn is_ko_code(k: &str) -> bool { k == "ko" || k.starts_with("ko-") }
+pub fn ko_tracks(j: &Value) -> KoTracks {
+    let keys = |f: &str| -> Vec<String> { j[f].as_object().map(|o| o.iter().filter(|(k, v)| is_ko_code(k) && v.as_array().is_some_and(|a| !a.is_empty())).map(|(k, _)| k.clone()).collect()).unwrap_or_default() };
+    KoTracks { manual: keys("subtitles"), auto: keys("automatic_captions") }
+}
+/// 받을 자막 고르기 → (자동 생성인가, 언어 코드). 직접 올린 ko → 직접 올린 ko-* → 자동 ko-orig(원본 음성) → 자동 ko.
+/// 자동 'ko' 는 영상의 말이 한국어일 때만 쓴다(외국어 영상의 자동 'ko' 는 기계 번역)
+pub fn pick_ko_track(t: &KoTracks, language: &str) -> Option<(bool, String)> {
+    if t.manual.iter().any(|k| k == "ko") { return Some((false, "ko".into())); }
+    if let Some(k) = t.manual.first() { return Some((false, k.clone())); }
+    if t.auto.iter().any(|k| k == "ko-orig") { return Some((true, "ko-orig".into())); }
+    if t.auto.iter().any(|k| k == "ko") && (language.is_empty() || language == "ko" || language.starts_with("ko-")) { return Some((true, "ko".into())); }
+    None
+}
+/// 방송이 끝난 지 얼마 안 돼 유튜브가 자동 자막을 아직 만드는 중일 수 있는가
+pub fn fresh_live(j: &Value, now_secs: i64) -> bool {
+    match j["live_status"].as_str().unwrap_or("") {
+        "is_live" | "is_upcoming" | "post_live" => return true,
+        "was_live" => {}
+        _ => return false,
+    }
+    let start = j["release_timestamp"].as_i64().or(j["timestamp"].as_i64()).unwrap_or(0);
+    start > 0 && now_secs - (start + j["duration"].as_f64().unwrap_or(0.0) as i64) < 24 * 3600
+}
+
+pub enum Subs { Found(Value), Missing { fresh_live: bool } }
+
 /// 유튜브 자동 자막 (한국어). 없으면 None
 pub fn fetch_auto_subs(url: &str) -> Result<Option<Vec<SubLine>>, String> {
     Ok(fetch_auto_subs_raw(url)?.map(|j| parse_json3(&j)))
 }
 /// 자동 자막 json3 그대로 (없으면 None)
 pub fn fetch_auto_subs_raw(url: &str) -> Result<Option<Value>, String> {
-    let info = fetch_info(url)?;
-    let dir = yt_cache_root().join(&info.id);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let find = || std::fs::read_dir(&dir).ok().and_then(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".json3")));
-    if find().is_none() {
-        let args: Vec<String> = ["--skip-download", "--write-auto-subs", "--write-subs", "--sub-langs", "ko.*,ko", "--sub-format", "json3", "-o"].iter().map(|s| s.to_string()).chain([dir.join("%(id)s.%(ext)s").to_string_lossy().to_string(), "--".into(), url.into()]).collect();
-        let r = with_update_retry(|| run_ytdlp_once(&args));
-        if find().is_none() { return match r { Err(e) => Err(e), Ok(_) => Ok(None) }; }
+    Ok(match fetch_subs(url, &never())? { Subs::Found(j) => Some(j), Subs::Missing { .. } => None })
+}
+fn sub_cache_file(dir: &Path, id: &str, lang: &str) -> PathBuf { dir.join(format!("{id}.{lang}.json3")) }
+fn read_usable(p: &Path) -> Option<Value> { let j: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?; json3_usable(&j).then_some(j) }
+
+/// 한국어 자막 받기. 목록에 한국어가 없으면 Missing(정말 없음). 목록에는 있는데 받지 못하면 Err — '자막 없음'과 섞지 않는다.
+/// 빈·깨진 캐시는 버리고 다시 받는다. 못 받으면 yt-dlp 를 최신으로 바꾼 뒤(또는 429 면 잠시 쉰 뒤) 한 번 더.
+pub fn fetch_subs(url: &str, cancel: &Cancel) -> Result<Subs, String> { fetch_subs_from(fetch_info_json(url, cancel)?, url, cancel) }
+/// 위와 같고, 이미 받은 영상 정보(-J)를 쓴다
+pub fn fetch_subs_from(mut j: Value, url: &str, cancel: &Cancel) -> Result<Subs, String> {
+    let mut pick = pick_ko_track(&ko_tracks(&j), j["language"].as_str().unwrap_or(""));
+    // 한국어가 안 보이는데 yt-dlp 가 오래됐으면 최신으로 바꾼 뒤 다시 본다 (오래된 yt-dlp 는 자막 목록을 못 읽기도 한다)
+    if pick.is_none() && ytdlp_age_days().is_some_and(|d| d >= 14) && !SESSION_UPDATED.load(Ordering::Relaxed) {
+        if ensure_ytdlp(true).unwrap_or(false) { j = fetch_info_json(url, cancel)?; pick = pick_ko_track(&ko_tracks(&j), j["language"].as_str().unwrap_or("")); }
     }
-    let p = find().unwrap();
-    let j: Value = serde_json::from_str(&std::fs::read_to_string(p).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    Ok(Some(j))
+    let Some((auto, lang)) = pick else { return Ok(Subs::Missing { fresh_live: fresh_live(&j, (now_ms() / 1000) as i64) }) };
+    let id = j["id"].as_str().unwrap_or("").to_string();
+    let dir = yt_cache_root().join(&id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = sub_cache_file(&dir, &id, &lang);
+    if file.exists() { match read_usable(&file) { Some(v) => return Ok(Subs::Found(v)), None => { let _ = std::fs::remove_file(&file); } } }
+    let tmpl = dir.join("%(id)s.%(ext)s").to_string_lossy().to_string();
+    let args: Vec<String> = ["--skip-download", "--ignore-no-formats-error", "--no-playlist", if auto { "--write-auto-subs" } else { "--write-subs" }, "--sub-langs", &lang, "--sub-format", "json3", "-o", &tmpl, "--", url].iter().map(|s| s.to_string()).collect();
+    let mut last = String::new();
+    for attempt in 0..2 {
+        let r = with_update_retry_c(cancel, || run_ytdlp_c(&args, cancel));
+        if let Err(e) = &r { if e == CANCELLED { return Err(CANCELLED.into()); } }
+        if let Some(v) = read_usable(&file) { return Ok(Subs::Found(v)); }
+        let _ = std::fs::remove_file(&file); // 빈·깨진 파일
+        last = match r { Err(e) => e, Ok(_) => "yt-dlp 가 끝났지만 자막 파일이 없습니다".into() };
+        if attempt == 1 { break; }
+        // 한 번 더: 429 면 잠시 쉬고, 아니면 yt-dlp 를 최신으로 바꾼 뒤
+        if last.contains("429") { for _ in 0..30 { if cancel.load(Ordering::Relaxed) { return Err(CANCELLED.into()); } std::thread::sleep(std::time::Duration::from_millis(100)); } }
+        else if !ensure_ytdlp_mode(Check::Now).unwrap_or(false) { break; }
+    }
+    Err(format!("유튜브 자막이 목록에는 있는데 받지 못했습니다 ({}). 유튜브 다운 모듈(yt-dlp) 업데이트가 필요할 수 있습니다", last.chars().take(120).collect::<String>()))
 }
 
 // ---------------------------------------------------------------- 형식 고르기·구간 받기 (ytpart.js)
@@ -286,18 +431,19 @@ fn expire_of(u: &str) -> u64 {
 }
 
 /// 직접 재생 주소 얻기 (영상 id 마다 기억, 주소가 만료되기 10분 전까지)
-pub fn resolve_formats(url: &str, force: bool) -> Result<Formats, String> {
+pub fn resolve_formats(url: &str, force: bool) -> Result<Formats, String> { resolve_formats_c(url, force, &never()) }
+/// 위와 같고, cancel 을 켜면 yt-dlp 를 끝내고 CANCELLED 로 돌아온다
+pub fn resolve_formats_c(url: &str, force: bool, cancel: &Cancel) -> Result<Formats, String> {
     static CACHE: OnceLock<Mutex<std::collections::HashMap<String, Formats>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(id) = video_id_of(url) { if !force { if let Some(c) = cache.lock().unwrap().get(&id) { if c.expires_at > now_ms() + 10 * 60 * 1000 { return Ok(c.clone()); } } } }
-    let out = with_update_retry(|| run_ytdlp_once(&["-J".into(), "--no-playlist".into(), "--".into(), url.into()]))?;
-    let info: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+    let info = fetch_info_json(url, cancel)?;
     let fmts: Vec<Value> = info["formats"].as_array().cloned().unwrap_or_default();
     let (mut v, mut a, mut p) = pick_formats(&fmts);
     let (mut video, mut audio, mut preview) = (v.as_ref().map(fmt_of), a.as_ref().map(fmt_of), p.as_ref().map(fmt_of));
     if video.is_none() || audio.is_none() {
         let f = "bv*[height<=1080][vcodec^=avc1][ext=mp4][protocol=https]/bv*[height<=1080][ext=mp4][protocol=https],ba[ext=m4a][protocol=https],18/b[ext=mp4][protocol=https]";
-        let lines: Vec<String> = with_update_retry(|| run_ytdlp_once(&["-g".into(), "-f".into(), f.into(), "--no-playlist".into(), "--".into(), url.into()]))?.trim().lines().map(String::from).collect();
+        let lines: Vec<String> = with_update_retry_c(cancel, || run_ytdlp_c(&["-g".into(), "-f".into(), f.into(), "--no-playlist".into(), "--".into(), url.into()], cancel))?.trim().lines().map(String::from).collect();
         let itag_of = |u: &str| regex::Regex::new(r"[?&]itag=(\d+)").unwrap().captures(u).map(|c| c[1].to_string()).unwrap_or_default();
         let by_itag = |u: &str| fmts.iter().find(|x| x["format_id"].as_str() == Some(&itag_of(u))).cloned().unwrap_or(json!({}));
         if let Some(l) = lines.first() { let mut x = fmt_of(&by_itag(l)); x.url = l.clone(); x.itag = itag_of(l); video = Some(x); }
