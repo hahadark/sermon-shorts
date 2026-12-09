@@ -1,0 +1,9 @@
+yt-dlp — 라이선스와 출처
+=========================
+
+- 라이선스: The Unlicense (퍼블릭 도메인 헌정). 전문은 YTDLP-LICENSE.txt (이 폴더).
+- 출처·소스: https://github.com/yt-dlp/yt-dlp  (이 판에 든 Windows 용: 2026.10.26 — https://github.com/yt-dlp/yt-dlp/releases/tag/2026.10.26)
+- 단독 실행 파일(yt-dlp.exe)에는 파이썬 런타임 등 다른 소프트웨어가 함께 묶여 있고 각자의 라이선스를 따릅니다.
+  목록: https://github.com/yt-dlp/yt-dlp/blob/master/THIRD_PARTY_LICENSES.txt
+- 앱은 yt-dlp 를 수정하지 않습니다. 하루에 한 번 공식 릴리스(https://github.com/yt-dlp/yt-dlp/releases/latest)에서 새 판을
+  받아 쓸 수 있고, macOS 판은 처음 유튜브를 쓸 때 같은 곳에서 받습니다.

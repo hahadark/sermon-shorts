@@ -97,6 +97,15 @@ impl App {
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9;
             }
+            // 라이선스 정보 창: 열고 → 화면 찍기, 문서가 실제로 있는지 보고
+            ("licenses", 0) if t.t0.elapsed().as_secs_f64() > 3.0 => { self.open_licenses(); t.step = 1; t.t0 = Instant::now(); }
+            ("licenses", 1) if t.t0.elapsed().as_secs_f64() > 1.5 => {
+                let d = sermon_shorts::licenses_dir();
+                let files: Vec<_> = crate::ui_licenses::DOCS.iter().map(|(n, _)| json!({ "name": n, "exists": d.as_ref().map(|d| d.join(n).is_file()).unwrap_or(false) })).collect();
+                let all = d.is_some() && files.iter().all(|f| f["exists"].as_bool() == Some(true));
+                if let Some(p) = &t.report { let _ = std::fs::write(p.with_extension("json"), serde_json::to_string_pretty(&json!({ "open": self.licenses_open, "dir": d.map(|d| d.display().to_string()), "files": files, "pass": all && self.licenses_open })).unwrap()); }
+                shot(ctx, t.report.clone(), true); t.step = 9;
+            }
             // 디자인 화면 찍기: 제목·구절을 넣고 자막이 나오는 곳으로 → 찍기 → (SS_SHOT2 가 있으면) 설정 열고 칸 체크·단어 고르고 한 번 더
             ("uishot", 0) if t.t0.elapsed().as_secs_f64() > 3.0 => {
                 self.title = "오늘의 말씀 / 하나님 중심의 *기도*".into();

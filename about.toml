@@ -1,0 +1,12 @@
+# cargo-about 설정: 실행 파일에 들어가는 Rust 라이브러리의 라이선스 모음 (licenses/RUST-LIBRARIES.html)
+#   cargo about generate about.hbs -o licenses/RUST-LIBRARIES.html
+accepted = [
+  "0BSD", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0", "CDLA-Permissive-2.0",
+  "GPL-2.0", "ISC", "MIT", "OFL-1.1", "Ubuntu-font-1.0", "Unicode-3.0", "Unlicense", "Zlib",
+  "LicenseRef-UFL-1.0", "Bitstream-Vera",
+]
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+workarounds = ["ring"]
+private = { ignore = true }

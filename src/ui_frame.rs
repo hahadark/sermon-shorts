@@ -161,6 +161,7 @@ impl App {
             if item(ui, "keyboard", "단축키", "F1") { ui.close(); self.help_open = true; }
             if item(ui, "stethoscope", "시스템 점검", "") { ui.close(); self.open_syscheck(); }
             if item(ui, "refresh-cw", "업데이트 확인", "") { ui.close(); self.cmd_update_check(); }
+            if item(ui, "info", "라이선스 정보", "") { ui.close(); self.open_licenses(); }
             ui.separator();
             if item(ui, "settings", "설정", "Ctrl+,") { ui.close(); self.open_settings("general"); }
         });

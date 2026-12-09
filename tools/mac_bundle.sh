@@ -23,6 +23,11 @@ else
 fi
 # yt-dlp 는 묶지 않는다(36MB): 앱이 처음 유튜브를 쓸 때 공식 최신판을 사용자 자료(runtime/bin)에 받아 두고 스스로 업데이트한다
 rm -rf "$APP/Contents/Resources/assets/bin"
+# 라이선스 문서 (앱 도움말 → 라이선스 정보가 이 폴더를 연다)
+LIC="$APP/Contents/Resources/licenses"; mkdir -p "$LIC"
+cp LICENSE "$LIC/LICENSE"
+cp docs/THIRD_PARTY_NOTICES.md docs/FFMPEG-GPLv3.txt docs/YTDLP-LICENSE.txt licenses/* "$LIC/"
+for f in LICENSE THIRD_PARTY_NOTICES.md FFMPEG-GPLv3.txt YTDLP-LICENSE.txt FFMPEG-SOURCE.txt YTDLP-SOURCE.txt RUST-LIBRARIES.html README.txt; do test -f "$LIC/$f" || { echo "라이선스 문서 없음: $f" >&2; exit 1; }; done
 # 디버그 기호 빼기 (약 5MB)
 strip -x "$APP/Contents/MacOS/SermonShorts"
 chmod +x "$APP/Contents/MacOS/SermonShorts" "$APP/Contents/Resources/bin/"*

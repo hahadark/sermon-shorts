@@ -31,6 +31,16 @@ pub fn assets_dir() -> std::path::PathBuf {
     }
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")
 }
+/// 라이선스 문서 폴더: 실행 파일 옆 licenses (Windows) → 맥 앱 묶음 Contents/Resources/licenses → 개발 중에는 저장소의 licenses
+pub fn licenses_dir() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("SS_LICENSES") { let p = std::path::PathBuf::from(p); return if p.is_dir() { Some(p) } else { None }; }
+    let mut c: Vec<std::path::PathBuf> = vec![];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() { c.push(d.join("licenses")); c.push(d.join("..").join("Resources").join("licenses")); }
+    }
+    c.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("licenses"));
+    c.into_iter().find(|p| p.is_dir())
+}
 pub mod chat_plan;
 pub mod retime;
 pub mod chat;
@@ -65,6 +75,12 @@ pub fn documents_dir() -> std::path::PathBuf { home_dir().join("Documents") }
 /// 탐색기·Finder 로 폴더 열기
 pub fn open_folder(p: &std::path::Path) {
     let _ = std::fs::create_dir_all(p);
+    #[cfg(windows)] { let _ = std::process::Command::new("explorer.exe").arg(p).spawn(); }
+    #[cfg(target_os = "macos")] { let _ = std::process::Command::new("open").arg(p).spawn(); }
+    #[cfg(all(not(windows), not(target_os = "macos")))] { let _ = std::process::Command::new("xdg-open").arg(p).spawn(); }
+}
+/// 파일을 기본 프로그램으로 열기 (txt·md·html)
+pub fn open_folder_file(p: &std::path::Path) {
     #[cfg(windows)] { let _ = std::process::Command::new("explorer.exe").arg(p).spawn(); }
     #[cfg(target_os = "macos")] { let _ = std::process::Command::new("open").arg(p).spawn(); }
     #[cfg(all(not(windows), not(target_os = "macos")))] { let _ = std::process::Command::new("xdg-open").arg(p).spawn(); }

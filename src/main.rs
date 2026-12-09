@@ -15,6 +15,7 @@ mod ui_ai;
 mod ui_audio;
 mod ui_frame;
 mod ui_keys;
+mod ui_licenses;
 mod ui_syscheck;
 mod ui_ai_rec;
 mod ui_update;
@@ -153,6 +154,7 @@ pub(crate) struct App {
     /// 단어 수정 (단어 번호, 글, 처음 포커스)
     pub word_edit: Option<(usize, String, bool)>,
     pub help_open: bool,
+    pub licenses_open: bool,
     /// 재생 중 자막 목록 따라가기 (직접 스크롤하면 멈춤, [재생 위치로]나 다시 재생하면 켜짐)
     pub follow_play: bool,
     pub follow_snap: bool,
@@ -241,7 +243,7 @@ impl App {
             player: Player::default(), project: Project::default(), project_path: None, has_project: false, edited: false,
             dirty: false, segs: vec![], lines: vec![], blocks: vec![], history: vec![], hist_at: 0,
             tex: None, frame_no: 0, peaks: None, peaks_rx: None, wave: ui_wave::Wave::default(),
-            cap_buf: HashMap::new(), last_block: None, focus_from: None, focus_line: None, checked: BTreeSet::new(), check_anchor: None, check_rects: vec![], caret: 0, sel_anchor: None, word_drag: false, selection: None, mark_i: None, mark_o: None, manual_caret: false, was_playing: false, raw_once: false, caret_scroll: false, word_rects: vec![], out_rects: vec![], find: None, word_edit: None, help_open: false, follow_play: true, follow_snap: false, list_rect: egui::Rect::NOTHING, scrub_resume: false, test_input: Default::default(), tidy: None, trim: None, trim_loop: None, hide_deleted: false, cap_settings_open: false,
+            cap_buf: HashMap::new(), last_block: None, focus_from: None, focus_line: None, checked: BTreeSet::new(), check_anchor: None, check_rects: vec![], caret: 0, sel_anchor: None, word_drag: false, selection: None, mark_i: None, mark_o: None, manual_caret: false, was_playing: false, raw_once: false, caret_scroll: false, word_rects: vec![], out_rects: vec![], find: None, word_edit: None, help_open: false, licenses_open: false, follow_play: true, follow_snap: false, list_rect: egui::Rect::NOTHING, scrub_resume: false, test_input: Default::default(), tidy: None, trim: None, trim_loop: None, hide_deleted: false, cap_settings_open: false,
             last_still: None, source_name: String::new(), toast: None, unsaved: false, test: None, test_words: String::new(),
             page: Page::Editor, design_tab: DesignTab::Design, chat_open: true, focus_chat_url: false, chat_input: String::new(), yt_url: String::new(),
             settings, themes, theme, theme_key: 0, project_theme: false,
@@ -601,6 +603,7 @@ impl eframe::App for App {
         self.rec_ui(&ctx);
         self.update_poll(&ctx);
         self.shortcuts_ui(&ctx);
+        self.licenses_ui(&ctx);
         self.autosave_ui(&ctx);
         self.theme_editor_ui(&ctx);
         self.materials_ui(&ctx);
@@ -677,6 +680,8 @@ impl App {
         sermon_shorts::ytupload::open_url("https://github.com/hahadark/sermon-shorts/blob/rust/docs/USER_GUIDE.md");
         self.toast("사용 설명서를 웹 브라우저에서 열었습니다");
     }
+    /// 도움말 → 라이선스 정보: licenses 폴더의 문서 목록 창
+    pub(crate) fn open_licenses(&mut self) { self.licenses_open = true; }
     pub(crate) fn placeholder(&mut self, ui: &mut egui::Ui, p: Page) {
         let name = match p { Page::Materials => "교인 자료", Page::Music => "배경음악", Page::Theme => "테마", Page::Ai => "AI 연결", Page::Guide => "사용 설명서", Page::Settings => "설정", Page::Editor => "쇼츠 편집" };
         style::card().show(ui, |ui| {

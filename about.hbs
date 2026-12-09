@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>SermonShorts — Rust 라이브러리 라이선스</title>
+<style>body{font-family:sans-serif;max-width:60em;margin:2em auto;padding:0 1em;line-height:1.5}pre{white-space:pre-wrap;background:#f4f4f4;padding:1em;border-radius:6px;font-size:.85em}li{margin:.1em 0}</style></head>
+<body>
+<h1>Rust 라이브러리 라이선스</h1>
+<p>설교 쇼츠 편집기(SermonShorts) 실행 파일에 들어간 Rust 라이브러리와 그 라이선스입니다. <a href="https://github.com/EmbarkStudios/cargo-about">cargo-about</a>(MIT OR Apache-2.0)로 만들었습니다. 선택할 수 있는 라이선스(OR)는 그중 하나를 따릅니다.</p>
+<h2>라이선스 종류</h2>
+<ul>{{#each overview}}<li><a href="#{{id}}">{{name}}</a> ({{count}})</li>{{/each}}</ul>
+<h2>라이선스별 라이브러리와 전문</h2>
+{{#each licenses}}
+<div><h3 id="{{id}}">{{name}}</h3>
+<h4>이 라이선스를 쓰는 라이브러리</h4>
+<ul>{{#each used_by}}<li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>{{/each}}</ul>
+<pre>{{text}}</pre></div>
+{{/each}}
+</body></html>

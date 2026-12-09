@@ -1,6 +1,6 @@
 # 함께 배포하는 제3자 구성 요소 (SermonShorts Rust판)
 
-기준: Rust판 0.5.0 소스와 Windows·macOS(Apple 칩) 묶음 구성. 앱 코드 자체의 조건은 저장소의 [LICENSE](../LICENSE)를 따릅니다. 아래 구성 요소는 각자의 라이선스를 따르며, 이 문서는 앱 코드에 오픈소스 라이선스를 부여하지 않습니다.
+기준: Rust판 0.6.0 소스와 Windows·macOS(Apple 칩) 묶음 구성. 앱 코드 자체의 조건은 저장소의 [LICENSE](../LICENSE)를 따릅니다. 아래 구성 요소는 각자의 라이선스를 따르며, 이 문서는 앱 코드에 오픈소스 라이선스를 부여하지 않습니다.
 
 ## 1. 설치 파일에 든 실행 프로그램
 
@@ -11,8 +11,8 @@
 | yt-dlp 2026.10.26 (단독 실행 파일) | Windows `assets/bin/` | Unlicense. 실행 파일에 함께 묶인 의존성은 각자의 라이선스 | https://github.com/yt-dlp/yt-dlp |
 | NSIS 설치·제거 프로그램 | Windows 설치판 | zlib/libpng (LZMA 압축 모듈은 CPL 1.0 + 예외) | https://nsis.sourceforge.io/License |
 
-- FFmpeg: GPL 전문은 [FFMPEG-GPLv3.txt](FFMPEG-GPLv3.txt). 포함한 실행 파일은 수정하지 않았습니다. 빌드 구성은 `ffmpeg -version`, 라이선스 안내는 `ffmpeg -L`로 확인합니다. 원본 소스: https://ffmpeg.org/download.html · https://git.ffmpeg.org/ffmpeg.git . 빌드 제공자의 빌드·소스 안내는 위 출처에 있습니다. 이 바이너리를 다시 배포하려면 제공자에게서 대응 소스와 빌드 자료를 확보해 안내를 유지해야 합니다.
-- yt-dlp: [YTDLP-LICENSE.txt](YTDLP-LICENSE.txt). 의존성 라이선스는 원 프로젝트의 `THIRD_PARTY_LICENSES`를 확인하세요. 앱은 새 판을 공식 릴리스에서 받아 쓸 수 있습니다.
+- FFmpeg: GPL 전문은 [FFMPEG-GPLv3.txt](FFMPEG-GPLv3.txt), 빌드 구성과 소스를 받는 곳은 [FFMPEG-SOURCE.txt](../licenses/FFMPEG-SOURCE.txt)(설치본에서는 같은 폴더). 포함한 실행 파일은 수정하지 않았습니다. 빌드 구성은 `ffmpeg -version`, 라이선스 안내는 `ffmpeg -L`로 확인합니다. 원본 소스: https://ffmpeg.org/download.html · https://git.ffmpeg.org/ffmpeg.git . 빌드 제공자의 빌드·소스 안내는 위 출처에 있습니다. 이 바이너리를 다시 배포하려면 제공자에게서 대응 소스와 빌드 자료를 확보해 안내를 유지해야 합니다.
+- yt-dlp: [YTDLP-LICENSE.txt](YTDLP-LICENSE.txt), 출처 [YTDLP-SOURCE.txt](../licenses/YTDLP-SOURCE.txt). 의존성 라이선스는 원 프로젝트의 `THIRD_PARTY_LICENSES`를 확인하세요. 앱은 새 판을 공식 릴리스에서 받아 쓸 수 있습니다.
 - macOS 묶음에는 yt-dlp가 없습니다(아래 4번). `ss-stt-apple`(맥 내장 받아쓰기 도우미)은 이 저장소의 코드이며 macOS의 음성 인식 기능을 부릅니다.
 - **JavaScript 런타임(Node.js·Deno)은 포함하지 않습니다.** 유튜브 가져오기에 필요하면 사용자가 직접 설치합니다.
 
@@ -54,7 +54,7 @@
 
 ## 5. Rust 라이브러리 (실행 파일에 정적 링크)
 
-Windows(x86_64)·macOS(arm64) 배포 빌드의 실행 의존성 300개(빌드·시험 전용과 절차 매크로 제외)와 Rust 표준 라이브러리(MIT OR Apache-2.0)입니다. `OR`는 그중 하나를 고를 수 있고 `AND`는 모두 적용됩니다. 선택할 수 있으면 MIT 또는 Apache-2.0(그 밖에는 GPL이 아닌 쪽)을 따릅니다. 각 라이브러리의 저작권 표시와 라이선스 전문은 [crates.io](https://crates.io)의 해당 버전 소스에 있습니다.
+Windows(x86_64)·macOS(arm64) 배포 빌드의 실행 의존성 300개(빌드·시험 전용과 절차 매크로 제외)와 Rust 표준 라이브러리(MIT OR Apache-2.0)입니다. `OR`는 그중 하나를 고를 수 있고 `AND`는 모두 적용됩니다. 선택할 수 있으면 MIT 또는 Apache-2.0(그 밖에는 GPL이 아닌 쪽)을 따릅니다. 각 라이브러리의 저작권 표시와 라이선스 전문은 설치본의 `licenses/RUST-LIBRARIES.html`(cargo-about로 만듦, 저장소의 [licenses/RUST-LIBRARIES.html](../licenses/RUST-LIBRARIES.html))과 [crates.io](https://crates.io)의 해당 버전 소스에 있습니다.
 
 | 라이선스 표기 | 개수 |
 |---|---|
