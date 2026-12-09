@@ -6,6 +6,15 @@ impl App {
     pub(crate) fn run_test(&mut self, ctx: &egui::Context) {
         let Some(mut test) = self.test.take() else { return };
         let t = &mut test;
+        // 시험이 어디서 멈췄는지 보기: SS_TEST_DEBUG_DIR 이 있으면 20초마다 앱 화면을 step_<단계>_<초>.png 로
+        if let Ok(d) = std::env::var("SS_TEST_DEBUG_DIR") {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static LAST: AtomicU64 = AtomicU64::new(0);
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let secs = START.get_or_init(Instant::now).elapsed().as_secs();
+            if secs >= LAST.load(Ordering::Relaxed) + 20 { LAST.store(secs, Ordering::Relaxed); shot(ctx, Some(PathBuf::from(d).join(format!("step_{}_{secs:04}.png", t.step))), false); }
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         match (t.name.as_str(), t.step) {
             ("skipgap", 0) => {
                 let mut last = self.project.words.first().map(|w| w.start).unwrap_or(0.0);
@@ -1462,7 +1471,8 @@ impl App {
             }
             // 정밀 인식: 실제 유튜브 자막으로 대화 → (가짜 AI 답) 두 구간 → 필요한 부분 받기 → 위스퍼로 다시 알아듣기 → 편집기
             ("chatprecise", 0) if t.t0.elapsed().as_secs_f64() > 1.5 => {
-                self.chat_load("https://www.youtube.com/watch?v=9Tmjg3ESEyc".into());
+                // SS_TEST_YTURL 로 다른 주소 (예: 재생목록 주소 …&list=…&index=13 — 사관님 보고 '다른 영상 자막·위스퍼 싱크')
+                self.chat_load(std::env::var("SS_TEST_YTURL").unwrap_or_else(|_| "https://www.youtube.com/watch?v=9Tmjg3ESEyc".into()));
                 t.step = 1; t.t0 = Instant::now();
             }
             ("chatprecise", 1) if !self.chat_busy() && self.chat.video.is_some() && t.t0.elapsed().as_secs_f64() > 1.0 => {

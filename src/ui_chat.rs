@@ -32,7 +32,9 @@ pub struct CandData { pub no: usize, pub from: usize, pub to: usize, pub title: 
 
 /// 편집 반영 정보 ([이 편집 다시 적용]: AI 없이 같은 구간·자막 교정·제목으로 바로 되돌린다)
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
-pub struct ApplyPlan { pub url: String, pub vtitle: String, pub ranges: Vec<(usize, usize)>, #[serde(default)] pub corrections: Vec<(usize, String)>, #[serde(default)] pub tighten: String, #[serde(default)] pub title: String, #[serde(default)] pub verse: String, #[serde(default)] pub duration_sec: f64 }
+pub struct ApplyPlan { pub url: String, pub vtitle: String, pub ranges: Vec<(usize, usize)>, #[serde(default)] pub corrections: Vec<(usize, String)>, #[serde(default)] pub tighten: String, #[serde(default)] pub title: String, #[serde(default)] pub verse: String, #[serde(default)] pub duration_sec: f64,
+    /// 이 편집을 만든 자막의 표시 (단어 수:글자 해시). 다른 자막(다른 영상·새로 받은 자막)에 단어 번호를 잘못 얹지 않게. 예전 기록은 비어 있음
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub subs: String }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(tag = "k")]
@@ -553,7 +555,7 @@ impl App {
             self.chat_sys("구간은 그대로 두고 제목·본문만 반영했습니다.");
             return;
         }
-        let plan = ApplyPlan { url: v.url.clone(), vtitle: v.title.clone(), ranges: r.ranges.iter().map(|g| (g.from, g.to)).collect(), corrections: r.corrections.clone(), tighten: r.tighten.clone(), title: r.title.clone(), verse: r.verse.clone(), duration_sec: r.duration_sec };
+        let plan = ApplyPlan { url: v.url.clone(), vtitle: v.title.clone(), ranges: r.ranges.iter().map(|g| (g.from, g.to)).collect(), corrections: r.corrections.clone(), tighten: r.tighten.clone(), title: r.title.clone(), verse: r.verse.clone(), duration_sec: r.duration_sec, subs: self.chat.shared.lock().unwrap().as_ref().map(|s| chat::subs_sig(&s.words)).unwrap_or_default() };
         self.chat_apply(plan, false, !v.edited);
     }
 
@@ -568,7 +570,7 @@ impl App {
     /// 편집기에 반영 (기존 applyPlan): 필요한 영상 부분 받기 → 자막·구간 넣기 → (공백 줄이기)
     fn chat_apply(&mut self, plan: ApplyPlan, replay: bool, first: bool) {
         let words = { let g = self.chat.shared.lock().unwrap(); match g.as_ref() { Some(s) => s.words.clone(), None => return } };
-        if plan.ranges.iter().any(|g| g.1 >= words.len()) { self.chat_sys("유튜브 자막이 그사이 바뀌어 이 편집을 그대로 적용할 수 없습니다. 후보를 다시 고르거나 새로 부탁해 주세요."); return; }
+        if plan.ranges.iter().any(|g| g.1 >= words.len()) || (!plan.subs.is_empty() && plan.subs != chat::subs_sig(&words)) { self.chat_sys("유튜브 자막이 그사이 바뀌어 이 편집을 그대로 적용할 수 없습니다. 후보를 다시 고르거나 새로 부탁해 주세요."); return; }
         let spans: Vec<Span> = plan.ranges.iter().map(|g| Span { start: words[g.0].start, end: words[g.1].end }).collect();
         let gaps = self.chat.prefs["gaps"].as_bool().unwrap_or(false) || plan.tighten == "strong";
         let mut steps: Vec<(&str, String)> = vec![("clips", "필요한 영상 부분 받기".into())];

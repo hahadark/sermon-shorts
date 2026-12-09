@@ -362,6 +362,17 @@ pub fn fetch_auto_subs_raw(url: &str) -> Result<Option<Value>, String> {
     Ok(match fetch_subs(url, &never())? { Subs::Found(j) => Some(j), Subs::Missing { .. } => None })
 }
 fn sub_cache_file(dir: &Path, id: &str, lang: &str) -> PathBuf { dir.join(format!("{id}.{lang}.json3")) }
+/// 영상 폴더에 남은 다른 영상의 자막 파일을 지운다. 0.5.0 까지는 자막을 받을 때 --no-playlist 가 없어
+/// 재생목록 주소(…&list=…)면 목록의 다른 영상 자막까지 이 폴더에 받았고, 그 가운데 첫 파일을 자막으로 썼다
+/// (다른 설교 자막 → 위스퍼 정밀 맞추기 실패 → 자막이 영상·소리와 어긋남)
+pub fn remove_foreign_subs(dir: &Path, id: &str) {
+    let mine = format!("{id}.");
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for p in rd.filter_map(|e| e.ok()).map(|e| e.path()) {
+        let n = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if n.ends_with(".json3") && !n.starts_with(&mine) { let _ = std::fs::remove_file(&p); }
+    }
+}
 fn read_usable(p: &Path) -> Option<Value> { let j: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?; json3_usable(&j).then_some(j) }
 
 /// 한국어 자막 받기. 목록에 한국어가 없으면 Missing(정말 없음). 목록에는 있는데 받지 못하면 Err — '자막 없음'과 섞지 않는다.
@@ -378,6 +389,7 @@ pub fn fetch_subs_from(mut j: Value, url: &str, cancel: &Cancel) -> Result<Subs,
     let id = j["id"].as_str().unwrap_or("").to_string();
     let dir = yt_cache_root().join(&id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    remove_foreign_subs(&dir, &id);
     let file = sub_cache_file(&dir, &id, &lang);
     if file.exists() { match read_usable(&file) { Some(v) => return Ok(Subs::Found(v)), None => { let _ = std::fs::remove_file(&file); } } }
     let tmpl = dir.join("%(id)s.%(ext)s").to_string_lossy().to_string();

@@ -67,6 +67,13 @@ fn write_whisper_cache(id: &str, url: &str, title: &str, words: &[SubWord], line
     let _ = std::fs::write(p, v.to_string());
 }
 
+/// 자막 표시: 단어 수와 글자 FNV-1a 해시 (판이 바뀌어도 같은 값). 대화 편집 기록이 어느 자막으로 만든 것인지 알아보는 데 쓴다
+pub fn subs_sig(words: &[SubWord]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for w in words { for b in w.text.as_bytes().iter().chain(b"\x1f") { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); } }
+    format!("{}:{h:016x}", words.len())
+}
+
 /// 영상 불러오기: 같은 영상이면 앞의 대화를 이어가고, 자막이 없으면 NoSubs
 pub fn load_video(shared: &Shared, url: &str, cancel: &Arc<AtomicBool>) -> Result<Loaded, String> {
     if let Some(s) = shared.lock().unwrap().as_ref() {

@@ -154,3 +154,76 @@ fn cancel_kills_ytdlp() {
     let b = std::fs::read_to_string(f.dir.join("heartbeat.txt")).unwrap();
     assert_eq!(a, b, "취소했는데 yt-dlp 가 계속 돈다");
 }
+
+/// 한 단어씩 자막 (단어 i 는 base + i*0.7 초)
+fn json3_words(words: &[&str], base_ms: u64) -> String {
+    let evs: Vec<Value> = words.iter().enumerate().map(|(i, w)| json!({ "tStartMs": base_ms + i as u64 * 700, "dDurationMs": 600, "segs": [{ "utf8": w }] })).collect();
+    json!({ "events": evs }).to_string()
+}
+const NOAH: [&str; 24] = ["노아는", "여호와께", "은혜를", "입었더라", "이것이", "노아의", "족보니라", "노아는", "의인이요", "당대에", "완전한", "자라", "그는", "하나님과", "동행하였으며", "세", "아들을", "낳았으니", "셈과", "함과", "야벳이라", "노아가", "방주를", "지었다"];
+const JOSHUA: [&str; 24] = ["여호수아", "강하고", "담대하라", "두려워하지", "말며", "놀라지", "말라", "네가", "어디로", "가든지", "네", "하나님", "여호와가", "너와", "함께", "하느니라", "여호수아", "율법책을", "네", "입에서", "떠나지", "말게", "하라", "여호수아"];
+
+/// 재생목록 주소(…&list=…&index=13) 와 여러 모양의 일반 주소가 모두 그 영상의 자막을, 그 시각 그대로 쓰는지.
+/// 0.5.0 은 자막 받기에 --no-playlist 가 없어 목록의 다른 영상 자막까지 같은 폴더에 받았고, 폴더의 첫 .json3 를 썼다
+/// (사관님 캐시: 2cTrWIt-Zo4 폴더에 다른 영상 자막 13쌍 → 일반 주소로 넣어도 여호수아 설교 자막이 나왔다)
+#[test]
+fn playlist_url_and_polluted_cache_use_this_videos_subs() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let id = "2cTrWIt-Zo4";
+    let other = "1eI8Bklc5g8";
+    let noah = json3_words(&NOAH, 600_000); // 10분부터
+    let joshua = json3_words(&JOSHUA, 5_000);
+    let f = Fake::new("playlist", json!({ "info": info(id, &["ko-orig", "ko"], &[]), "subs": [{ "lang": "ko-orig", "content": noah }],
+        "playlist": [{ "id": other, "lang": "ko-orig", "content": joshua }, { "id": other, "lang": "ko", "content": joshua }, { "id": "0aaaaaaaaaa", "lang": "ko-orig", "content": joshua }] }));
+    unsafe { std::env::set_var("SS_USER_DATA_DIR", f.dir.join("user")); }
+    // 0.5.0 이 남긴 오염된 캐시: 다른 영상 자막이 이 영상 폴더에 (이름 차례로 앞)
+    let cdir = yt::yt_cache_root().join(id);
+    std::fs::create_dir_all(&cdir).unwrap();
+    for (n, c) in [(format!("{other}.ko-orig.json3"), &joshua), (format!("{other}.ko.json3"), &joshua), ("0aaaaaaaaaa.ko-orig.json3".to_string(), &joshua)] { std::fs::write(cdir.join(n), c).unwrap(); }
+
+    let urls = [
+        "https://www.youtube.com/watch?v=2cTrWIt-Zo4&list=PLNcsaSDC5vpK41zAub90FMtJKW5JfxkKI&index=13",
+        "https://www.youtube.com/watch?v=2cTrWIt-Zo4",
+        "https://youtu.be/2cTrWIt-Zo4?si=UxbIKDAwuBJU4cDr",
+        "https://youtu.be/2cTrWIt-Zo4?list=PLNcsaSDC5vpK41zAub90FMtJKW5JfxkKI",
+        "https://m.youtube.com/watch?list=PLNcsaSDC5vpK41zAub90FMtJKW5JfxkKI&v=2cTrWIt-Zo4&index=13",
+        "https://www.youtube.com/shorts/2cTrWIt-Zo4",
+        "https://youtube.com/live/2cTrWIt-Zo4?feature=share",
+    ];
+    for (k, u) in urls.iter().enumerate() {
+        assert_eq!(yt::video_id_of(u).as_deref(), Some(id), "{u}");
+        if k % 2 == 0 { let _ = std::fs::remove_file(cdir.join(format!("{id}.ko-orig.json3"))); } // 받기·캐시 두 경로 모두
+        // 대화 불러오기 (앱의 [유튜브 주소] 경로)
+        let shared: sermon_shorts::chat::Shared = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let r = sermon_shorts::chat::load_video(&shared, u, &yt::never());
+        assert!(matches!(r, Ok(sermon_shorts::chat::Loaded::Ready { .. })), "{u}: {r:?}");
+        let g = shared.lock().unwrap();
+        let s = g.as_ref().unwrap();
+        let text: Vec<&str> = s.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(text, NOAH.to_vec(), "{u}: 다른 영상의 자막이 들어왔다");
+        // 맞는 시간: 단어 i 는 600 + 0.7i 초
+        for (i, w) in s.words.iter().enumerate() { assert!((w.start - (600.0 + i as f64 * 0.7)).abs() < 1e-6, "{u}: 단어 {i} 시각 {}", w.start); }
+        // 편집기의 [유튜브에서 가져오기] 구간 고르기 경로도 같은 자막
+        let v = subs_of(yt::fetch_subs(u, &yt::never()));
+        assert_eq!(yt::parse_json3(&v).first().map(|l| l.start), Some(600.0), "{u}");
+    }
+    // 다른 영상 자막은 지워졌고, 이 영상 자막만 남았다
+    let left: Vec<String> = std::fs::read_dir(&cdir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(left, vec![format!("{id}.ko-orig.json3")]);
+    // yt-dlp 호출은 모두 --no-playlist (재생목록으로 처리하지 않는다)
+    let calls = f.calls();
+    assert!(calls.iter().filter(|c| c.contains("--sub-langs")).count() >= 4, "{calls:?}");
+    for c in calls.iter().filter(|c| !c.contains("--version")) { assert!(c.contains("--no-playlist"), "--no-playlist 가 없는 호출: {c}"); }
+}
+
+/// 대화 편집 기록의 자막 표시: 같은 자막이면 같고, 다른 영상 자막(단어 수가 같아도)이면 다르다
+#[test]
+fn apply_plan_subs_signature() {
+    let w = |ws: &[&str]| -> Vec<sermon_shorts::chat_plan::SubWord> { ws.iter().enumerate().map(|(i, t)| sermon_shorts::chat_plan::SubWord { text: t.to_string(), start: i as f64, end: i as f64 + 0.5 }).collect() };
+    let a = sermon_shorts::chat::subs_sig(&w(&NOAH));
+    assert_eq!(a, sermon_shorts::chat::subs_sig(&w(&NOAH)));
+    assert!(a.starts_with("24:"));
+    assert_ne!(a, sermon_shorts::chat::subs_sig(&w(&JOSHUA)));
+    // 단어 경계가 달라도 구별 ("ab","c" ≠ "a","bc")
+    assert_ne!(sermon_shorts::chat::subs_sig(&w(&["ab", "c"])), sermon_shorts::chat::subs_sig(&w(&["a", "bc"])));
+}
