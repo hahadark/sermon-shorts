@@ -61,6 +61,8 @@ pub mod voice;
 pub mod vox_dsp;
 pub mod sync;
 pub mod audio_ch;
+pub mod cleanup;
+pub mod deepfilter;
 pub mod savefile;
 pub mod bgm;
 pub mod llm;

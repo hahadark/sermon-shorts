@@ -13,6 +13,7 @@ mod ui_chat;
 mod ui_export;
 mod ui_ai;
 mod ui_audio;
+mod ui_cleanup;
 mod ui_frame;
 mod ui_keys;
 mod ui_licenses;
@@ -89,7 +90,7 @@ fn main() -> eframe::Result<()> {
 
 #[derive(Clone)]
 /// 되돌리기 한 칸 (기존 pushHistory: 단어·미세 조정·순서·목소리·배경음악)
-pub(crate) struct Snap { words: Vec<Word>, overrides: Overrides, order: Option<Vec<i64>>, voice: Option<Value>, bgm: Option<Value>, theme: Option<(Value, bool)>, sync: Option<Value>, channel: Option<Value> }
+pub(crate) struct Snap { words: Vec<Word>, overrides: Overrides, order: Option<Vec<i64>>, voice: Option<Value>, bgm: Option<Value>, theme: Option<(Value, bool)>, sync: Option<Value>, channel: Option<Value>, cleanup: Option<Value> }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub(crate) enum Page { #[default] Editor, Materials, Music, Theme, Ai, Guide, Settings }
@@ -202,6 +203,7 @@ pub(crate) struct App {
     // 옮기는 중인 기능들 (각 모듈의 상태)
     pub import: ui_import::State,
     pub audio: ui_audio::State,
+    pub clean: ui_cleanup::State,
     pub bgm: ui_bgm::State,
     pub ai: ui_ai::State,
     pub prefs: ui_settings::State,
@@ -250,7 +252,7 @@ impl App {
             title: String::new(), verse: String::new(),
             speaker_pick: def.clone().unwrap_or_else(|| SPEAKER_CUSTOM.into()), speaker_custom: if def.is_none() { String::new() } else { String::new() },
             church, church_save_at: None, crop: export::Crop::default(), crop_drag: None, stage: stage::Stage::new(ctx),
-            import: Default::default(), audio: Default::default(), bgm: Default::default(), ai: Default::default(), prefs: Default::default(), sys: Default::default(), sys_queue_after_refresh: false, chat: Default::default(), rec: Default::default(), upd: ui_update::UpdState::new(true), pe: Default::default(), test_stable: Default::default(), asv: Default::default(), theme_ed: Default::default(), materials: Default::default(), proxy: Default::default(), panes: ui_panes::Panes::load(),
+            import: Default::default(), audio: Default::default(), clean: Default::default(), bgm: Default::default(), ai: Default::default(), prefs: Default::default(), sys: Default::default(), sys_queue_after_refresh: false, chat: Default::default(), rec: Default::default(), upd: ui_update::UpdState::new(true), pe: Default::default(), test_stable: Default::default(), asv: Default::default(), theme_ed: Default::default(), materials: Default::default(), proxy: Default::default(), panes: ui_panes::Panes::load(),
             export: None, export_result: None, export_error: None, export_pending: None, save_error: None, export_view: None, bg_uploads: vec![], uploaded: HashMap::new(),
         };
         app.theme_changed();
@@ -432,11 +434,11 @@ impl App {
     }
 
     // ---------------- 되돌리기 ----------------
-    fn snap(&self) -> Snap { Snap { words: self.project.words.clone(), overrides: self.project.overrides.clone(), order: self.project.order.clone(), voice: self.project.rest.get("voice").cloned(), bgm: self.project.rest.get("bgm").cloned(), theme: Some((self.theme.clone(), self.project_theme)), sync: self.project.rest.get(sermon_shorts::sync::KEY).cloned(), channel: self.project.rest.get(sermon_shorts::audio_ch::KEY).cloned() } }
+    fn snap(&self) -> Snap { Snap { words: self.project.words.clone(), overrides: self.project.overrides.clone(), order: self.project.order.clone(), voice: self.project.rest.get("voice").cloned(), bgm: self.project.rest.get("bgm").cloned(), theme: Some((self.theme.clone(), self.project_theme)), sync: self.project.rest.get(sermon_shorts::sync::KEY).cloned(), channel: self.project.rest.get(sermon_shorts::audio_ch::KEY).cloned(), cleanup: self.project.rest.get(sermon_shorts::cleanup::KEY).cloned() } }
     pub fn push_undo(&mut self) {
         let s = self.snap();
         self.history.truncate(self.hist_at.min(self.history.len()));
-        if let Some(last) = self.history.last() { if serde_json::to_string(&last.words).ok() == serde_json::to_string(&s.words).ok() && last.overrides == s.overrides && last.order == s.order && last.voice == s.voice && last.theme == s.theme && last.bgm == s.bgm && last.sync == s.sync && last.channel == s.channel { return; } }
+        if let Some(last) = self.history.last() { if serde_json::to_string(&last.words).ok() == serde_json::to_string(&s.words).ok() && last.overrides == s.overrides && last.order == s.order && last.voice == s.voice && last.theme == s.theme && last.bgm == s.bgm && last.sync == s.sync && last.channel == s.channel && last.cleanup == s.cleanup { return; } }
         self.history.push(s);
         self.hist_at = self.history.len();
     }
@@ -453,7 +455,7 @@ impl App {
             let at = |t: f64| starts.partition_point(|&x| x <= t).saturating_sub(1);
             self.remap_word_indices(&|k| at(old.get(k).map(|o| o.0).unwrap_or(f64::INFINITY) + 1e-6), &|k| at(old.get(k).map(|o| o.1).unwrap_or(f64::INFINITY) - 1e-6), old.len());
         }
-        for (k, v) in [("voice", s.voice), ("bgm", s.bgm), (sermon_shorts::sync::KEY, s.sync), (sermon_shorts::audio_ch::KEY, s.channel)] { match v { Some(v) => { self.project.rest.insert(k.into(), v); } None => { self.project.rest.remove(k); } } }
+        for (k, v) in [("voice", s.voice), ("bgm", s.bgm), (sermon_shorts::sync::KEY, s.sync), (sermon_shorts::audio_ch::KEY, s.channel), (sermon_shorts::cleanup::KEY, s.cleanup)] { match v { Some(v) => { self.project.rest.insert(k.into(), v); } None => { self.project.rest.remove(k); } } }
         // 미리보기 편집으로 고친 프로젝트 테마도 되돌린다 (기록에 없으면 설정의 테마로)
         // (기존 editor.js 처럼 기록마다 테마를 넣고 되돌린다)
         if let Some((t, proj)) = s.theme { if t != self.theme || proj != self.project_theme { self.theme = t; self.project_theme = proj; self.theme_changed(); } }
@@ -596,6 +598,7 @@ impl eframe::App for App {
         self.import_ui(&ctx);
         self.chat_ask_ui(&ctx);
         self.audio_ui(&ctx);
+        self.cleanup_tick(&ctx);
         self.bgm_tick(&ctx);
         self.ai_ui(&ctx);
         self.settings_ui(&ctx);

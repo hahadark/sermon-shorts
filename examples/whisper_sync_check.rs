@@ -97,12 +97,12 @@ fn main() {
 
     // 2) 위스퍼: 조각 ↔ 원본 같은 구간
     let none = |_: &str, _: f64, _: &str| {};
-    let cl = stt::transcribe(&clips.path, None, None, "", &none, Arc::new(AtomicBool::new(false))).expect("조각 위스퍼");
+    let cl = stt::transcribe(&clips.path, None, None, "", Default::default(), &none, Arc::new(AtomicBool::new(false))).expect("조각 위스퍼");
     let clip_w: Vec<(String, f64, f64)> = words_of(&cl);
     let clip_src: Vec<(String, f64)> = clip_w.iter().filter_map(|(t, s, _)| Some((norm(t), file_to_src(&clips.map, *s)?))).collect();
     let mut orig_src: Vec<(String, f64)> = vec![];
     for m in &clips.map {
-        let o = stt::transcribe(&audio, Some(m.src0), Some(m.src1), "", &none, Arc::new(AtomicBool::new(false))).expect("원본 위스퍼");
+        let o = stt::transcribe(&audio, Some(m.src0), Some(m.src1), "", Default::default(), &none, Arc::new(AtomicBool::new(false))).expect("원본 위스퍼");
         orig_src.extend(words_of(&o).into_iter().map(|(t, s, _)| (norm(&t), s)));
     }
     println!("\n[2] 위스퍼 단어 시각: 받은 조각 ↔ 원본 소리 (같은 엔진, 다른 파일) — 0 이면 조각 소리가 원본과 맞음");

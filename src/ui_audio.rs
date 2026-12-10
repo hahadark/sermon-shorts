@@ -62,8 +62,8 @@ impl App {
         if segs.is_empty() { return; }
         if !force && voice::measured_fits(&v, &voice::seg_key(&segs)) { return; }
         self.audio.measure_err.clear();
-        let src = self.project.source_path.clone();
-        let pre = self.channel().filter();
+        // 목소리 보정을 켰으면 보정한 소리를 잰다 (아직 만드는 중이면 다음에)
+        let (src, pre) = if self.cleanup().is_on() { match self.cleaned_file() { Some(f) => (f, None), None => return } } else { (self.project.source_path.clone(), self.channel().filter()) };
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || { let _ = tx.send(voice::analyze(&src, &segs, &v, pre)); });
         self.audio.measuring = Some(rx);
@@ -89,7 +89,7 @@ impl App {
         self.audio.stable_key.clear();
     }
     /// 내보내기에 넘길 소리 다듬기
-    pub(crate) fn sound(&self) -> export::Sound { export::Sound { channel: self.channel() } }
+    pub(crate) fn sound(&self) -> export::Sound { export::Sound { channel: self.channel(), cleanup: self.cleanup(), file: None } }
     /// 영상을 열면 좌우 크기를 뒤에서 잰다
     pub(crate) fn measure_channels(&mut self) {
         self.audio.ch_levels = None; self.audio.ch_ask = None; self.audio.ch_measuring = None;
@@ -234,7 +234,8 @@ impl App {
         self.channel_ask_window(ctx);
         // 미리보기 소리 길
         if !self.audio.sync_drag { self.apply_sync(); }
-        self.player.set_audio_src(sermon_shorts::player::AudioSrc { file: None, filter: self.channel().filter().map(String::from) });
+        let src = self.preview_audio_src();
+        self.player.set_audio_src(src);
         self.check_slow_loop();
         let fx = Fx::of(&self.voice());
         if let Ok(mut f) = self.player.fx.lock() { if *f != fx { *f = fx; } }
@@ -365,6 +366,8 @@ impl App {
             let (fill, col, stroke) = if on { (Color32::from_rgb(0xff, 0xfb, 0xeb), Color32::from_rgb(0xb4, 0x53, 0x09), Color32::from_rgb(0xf5, 0x9e, 0x0b)) } else { (Color32::TRANSPARENT, style::FAINT, style::BORDER) };
             egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, stroke)).corner_radius(CornerRadius::same(255)).inner_margin(egui::Margin::symmetric(7, 1)).show(ui, |ui| { ui.label(RichText::new("리미터").size(10.5).family(style::bold()).color(col)); }).response.on_hover_text("리미터가 큰 소리를 누르는 중");
         });
+        ui.add_space(4.0);
+        self.cleanup_section(ui, label_w);
         ui.add_space(4.0);
         self.channel_row(ui, label_w);
         // 소리 위치: 소리를 늦추거나 앞당김 (미리보기·내보내기 같이)

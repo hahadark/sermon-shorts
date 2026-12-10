@@ -82,7 +82,7 @@ fn preview_export_and_stt_input_use_the_channel() {
         let req = export::Request {
             source: src.clone(), out: out.clone(), words: vec![], segs: segs.clone(), lines: vec![], theme: th, crop: export::Crop::default(), fade_ms: 10.0,
             meta: export::Meta { title: String::new(), verse: String::new(), speaker: String::new(), church: String::new() },
-            encoder: export::Encoder::X264, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: 0.0, sound: export::Sound { channel: c },
+            encoder: export::Encoder::X264, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: 0.0, sound: export::Sound { channel: c, ..Default::default() },
         };
         export::run(req, Arc::new(Mutex::new(Default::default()))).expect("내보내기");
         let ex = file_levels(&out);

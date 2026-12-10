@@ -62,7 +62,13 @@ pub struct Request {
 
 /// 내보낼 때 원본 소리에 할 일
 #[derive(Clone, Default)]
-pub struct Sound { pub channel: crate::audio_ch::Channel }
+pub struct Sound {
+    pub channel: crate::audio_ch::Channel,
+    /// 목소리 보정 (켜져 있으면 run 이 보정한 wav 를 만들어 file 에 넣는다)
+    pub cleanup: crate::cleanup::Cleanup,
+    /// 보정한 소리 파일 (원본과 같은 시각, 채널 고르기까지 들어 있음). 있으면 원본 소리 대신 쓴다
+    pub file: Option<PathBuf>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Encoder { Nvenc, X264 }
@@ -236,9 +242,11 @@ pub fn build_args_grid(r: &Request, temp: &Path, line_images: &[Vec<LineImage>],
     let bg_in = if layers.bg_image { add_image(&mut args, "bg.png") } else { -1 };
     let under_in = if layers.under { add_image(&mut args, "under.png") } else { -1 };
     let mask_in = if layers.mask { add_image(&mut args, "mask.png") } else { -1 };
-    // 음성 싱크: 영상 입력(0번)은 화면 자리(+d)에서 열고, 소리는 같은 원본을 한 번 더 열어 제자리에서 가져온다
-    let audio_in = if d != 0.0 {
-        args.extend(["-ss".into(), fx(start_t, 3), "-to".into(), fx(end_t, 3), "-i".into(), r.source.to_string_lossy().into()]);
+    // 음성 싱크: 영상 입력(0번)은 화면 자리(+d)에서 열고, 소리는 같은 원본을 한 번 더 열어 제자리에서 가져온다.
+    // 보정한 소리 파일이 있으면 그 파일에서
+    let audio_in = if d != 0.0 || r.sound.file.is_some() {
+        let a = r.sound.file.as_deref().unwrap_or(&r.source);
+        args.extend(["-ss".into(), fx(start_t, 3), "-to".into(), fx(end_t, 3), "-i".into(), a.to_string_lossy().into()]);
         next += 1; next - 1
     } else { 0 };
 
@@ -260,7 +268,9 @@ pub fn build_args_grid(r: &Request, temp: &Path, line_images: &[Vec<LineImage>],
                 if d == 0.0 {
                     let (a, b) = ((g.time(k0) - ss).max(0.0), g.time(k1) - ss);
                     fg += &format!("[0:v]trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS[v{i}]; ", (k0 - first).max(0), (k1 - first).max(1));
-                    fg += &format!("[0:a]atrim=start={}:end={},asetpts=PTS-STARTPTS,{fades}[a{i}]; ", fx(a, 6), fx(b, 6));
+                    // 보정한 파일은 끝이 몇 샘플 짧을 수 있어 길이를 채운다
+                    let pad = if audio_in != 0 { format!("apad,atrim=end={},", fx(b - a, 6)) } else { String::new() };
+                    fg += &format!("[{audio_in}:a]atrim=start={}:end={},asetpts=PTS-STARTPTS,{pad}{fades}[a{i}]; ", fx(a, 6), fx(b, 6));
                 } else {
                     let n = (k1 - k0).max(1);
                     // 원본에 없는 앞쪽 장면 수 (첫 장면을 붙든다), 끝이 모자라면 마지막 장면을 붙든다
@@ -310,7 +320,7 @@ pub fn build_args_grid(r: &Request, temp: &Path, line_images: &[Vec<LineImage>],
     fg += "[ovl2][3:v]overlay=x=0:y=0:shortest=1,format=yuv420p[vout]";
     // 채널 고르기 → 목소리 크기: (작은 말소리 고르게) → 키우기 → 리미터. 배경음악은 그 뒤에 얹는다
     let mut speech = "[acat]".to_string();
-    if let Some(c) = r.sound.channel.filter() { fg += &format!("; [acat]{c}[ach]"); speech = "[ach]".into(); }
+    if let Some(c) = r.sound.channel.filter().filter(|_| r.sound.file.is_none()) { fg += &format!("; [acat]{c}[ach]"); speech = "[ach]".into(); }
     if let Some(v) = &r.voice {
         let vf = crate::voice::ffmpeg_filter(&crate::voice::normalize(v), &speech, "[avox]");
         if !vf.is_empty() { fg += &format!("; {vf}"); speech = "[avox]".into(); }
@@ -454,13 +464,26 @@ pub fn run(mut r: Request, progress: Arc<Mutex<Progress>>) -> Result<Done, Strin
             r.bgm_file = Some(crate::bgm::ensure(&track.id, &|g, n| { if n > 0 { set(0.0, &format!("배경음악 받는 중 {}%", g * 100 / n)); } })?);
         }
     }
+    // 목소리 보정: 미리보기에서 만들어 둔 것이 있으면 바로 쓴다
+    r.sound.file = None;
+    if r.sound.cleanup.is_on() {
+        set(0.0, "목소리 보정 중");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let dur = crate::media::probe(&r.source).map(|p| p.duration).map_err(|e| e.to_string())?;
+        let file = crate::cleanup::render(&r.source, dur, r.sound.channel, &r.sound.cleanup, &|f, _| {
+            if progress.lock().map(|p| p.cancel).unwrap_or(false) { stop.store(true, std::sync::atomic::Ordering::Relaxed); }
+            set(0.0, &format!("목소리 보정 중 {:.0}%", f * 100.0));
+        }, &stop).map_err(|e| if e == crate::cleanup::CANCELLED { CANCELLED.to_string() } else { e })?;
+        r.sound.file = Some(file);
+    }
     // 목소리 자동 맞춤: 잰 값이 지금 편집과 다르면 내보내기 전에 다시 잰다
     if let Some(v) = &r.voice {
         let mut n = crate::voice::normalize(v);
         let segs: Vec<(f64, f64)> = r.segs.iter().map(|s| (s.start, s.end)).collect();
         if n.mode == "auto" && !crate::voice::measured_fits(&n, &crate::voice::seg_key(&segs)) {
             set(0.0, "목소리 크기 재는 중");
-            n.measured = Some(crate::voice::analyze(&r.source, &segs, &n, r.sound.channel.filter())?);
+            let (from, pre) = match &r.sound.file { Some(f) => (f.as_path(), None), None => (r.source.as_path(), r.sound.channel.filter()) };
+            n.measured = Some(crate::voice::analyze(from, &segs, &n, pre)?);
         }
         r.voice = Some(n.to_json());
     }

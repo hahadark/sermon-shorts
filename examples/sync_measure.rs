@@ -51,7 +51,7 @@ fn main() {
             source: src.clone(), out: out.clone(), words: pr.words.clone(), segs: segs.clone(), lines: lines.clone(),
             theme: theme::normalize(Some(&th)), crop: export::Crop::default(), fade_ms: pr.settings.fade_ms,
             meta: export::Meta { title: "싱크 시험".into(), verse: String::new(), speaker: String::new(), church: String::new() },
-            encoder: export::Encoder::Nvenc, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: d,
+            encoder: export::Encoder::Nvenc, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: d, sound: Default::default(),
         };
         let t0 = std::time::Instant::now();
         let r = export::run(req, Arc::new(Mutex::new(export::Progress::default())));

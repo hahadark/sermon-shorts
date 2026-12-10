@@ -2367,6 +2367,97 @@ impl App {
                     t.step = 99;
                 } else if let Some(n) = next { t.step = n; t.t0 = Instant::now(); }
             }
+            // 목소리 보정 (잡음 섞인 영상): [또렷하게] → 보정한 wav → 전/후 비교가 번갈아 → 세부 조정에서 게이트 끄기 → 되돌리기 → 저장·다시 열기 → 끄기
+            ("cleanflow", s) if s < 99 => {
+                use sermon_shorts::cleanup::Preset;
+                let rect = |a: &App, k: &str| a.clean.rects.iter().find(|x| x.0 == k).map(|x| x.1);
+                let el = t.t0.elapsed().as_secs_f64();
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap_or(json!({}));
+                let idle = self.test_input.is_empty();
+                let src_file = |a: &App| a.player.audio_src().file.clone();
+                let ready = |a: &App| a.cleaned_file().is_some() && a.player.audio_src().file == a.cleaned_file();
+                let mut next = None;
+                let mut finish = false;
+                match s {
+                    0 if el > 4.0 => { self.design_tab = DesignTab::Voice; self.panes.tabs = 760.0; info["start"] = json!({ "preset": self.cleanup().preset.id(), "ok": self.cleanup().preset == Preset::Off && src_file(self).is_none() }); next = Some(1); }
+                    1 => {
+                        let r = rect(self, "clear");
+                        if let Some(r) = self.t_stable("clean-clear", r) { self.t_click(r.center(), egui::Modifiers::NONE); info["t0"] = json!(true); next = Some(2); }
+                        else if el > 20.0 { info["err"] = json!("단추가 없음"); finish = true; }
+                    }
+                    2 if idle && el > 1.0 && ready(self) => {
+                        info["clear"] = json!({ "preset": self.cleanup().preset.id(), "seconds": el, "file": src_file(self), "ok": self.cleanup().preset == Preset::Clear && self.unsaved });
+                        self.player.seek(2.0); next = Some(3);
+                    }
+                    3 if el > 1.0 => { shot(ctx, std::env::var("SS_SHOT2").ok().map(PathBuf::from), false); if let Some(r) = rect(self, "compare") { self.t_click(r.center(), egui::Modifiers::NONE); } next = Some(4); }
+                    4 if idle && el > 1.5 => {
+                        let c = self.clean.compare;
+                        info["compareBefore"] = json!({ "after": c.map(|c| c.after), "file": src_file(self), "playing": self.player.playing(), "ok": c.is_some_and(|c| !c.after) && src_file(self).is_none() && self.player.playing() });
+                        next = Some(5);
+                    }
+                    5 if self.clean.compare.is_some_and(|c| c.after) && el > 1.5 => {
+                        let c = self.clean.compare.unwrap();
+                        info["compareAfter"] = json!({ "from": c.from, "to": c.to, "at": self.player.out_t, "playing": self.player.playing(), "ok": ready(self) && self.player.playing() && self.player.out_t >= c.from - 0.1 && self.player.out_t <= c.to + 0.3 });
+                        shot(ctx, std::env::var("SS_SHOT3").ok().map(PathBuf::from), false);
+                        next = Some(6);
+                    }
+                    6 if self.clean.compare.is_some_and(|c| c.turns >= 2) && el > 1.0 => {
+                        let c = self.clean.compare.unwrap();
+                        info["compareAgain"] = json!({ "turns": c.turns, "ok": !c.after && src_file(self).is_none() && self.player.playing() });
+                        if let Some(r) = rect(self, "compare") { self.t_click(r.center(), egui::Modifiers::NONE); }
+                        next = Some(7);
+                    }
+                    7 if idle && el > 0.8 => {
+                        info["compareStop"] = json!({ "ok": self.clean.compare.is_none() && !self.player.playing() && ready(self) });
+                        if let Some(r) = rect(self, "details") { self.t_click(r.center(), egui::Modifiers::NONE); }
+                        next = Some(8);
+                    }
+                    8 => {
+                        let r = rect(self, "st-gate");
+                        if let Some(r) = self.t_stable("clean-gate", r) { if el > 0.8 { self.t_click(egui::pos2(r.left() + 9.0, r.center().y), egui::Modifiers::NONE); next = Some(9); } }
+                        else if el > 20.0 { info["err"] = json!("세부 조정이 없음"); finish = true; }
+                    }
+                    9 if idle && el > 1.5 && ready(self) => {
+                        let c = self.cleanup();
+                        info["gateOff"] = json!({ "preset": c.preset.id(), "gate": c.gate, "ok": c.preset == Preset::Custom && !c.gate });
+                        // 밀대가 보이게 아래로
+                        if let Some(r) = rect(self, "st-comp") { self.t_queue(vec![egui::Event::PointerMoved(r.center()), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -260.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE }], egui::Modifiers::NONE); }
+                        next = Some(10);
+                    }
+                    10 if idle && el > 1.5 => { shot(ctx, std::env::var("SS_SHOT4").ok().map(PathBuf::from), false); next = Some(15); }
+                    15 if el > 0.8 => { self.undo(); next = Some(11); }
+                    11 if el > 0.8 && ready(self) => {
+                        info["undo"] = json!({ "preset": self.cleanup().preset.id(), "gate": self.cleanup().gate, "ok": self.cleanup().preset == Preset::Clear && self.cleanup().gate });
+                        self.redo();
+                        let sp = PathBuf::from(t.report.clone().unwrap()).with_extension("sshorts");
+                        self.project_path = Some(sp.clone()); self.save_project(false);
+                        let raw: Value = std::fs::read(&sp).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+                        info["saved"] = json!({ "raw": raw["cleanup"], "ok": raw["cleanup"]["preset"] == "custom" && raw["cleanup"]["gate"] == false });
+                        self.open_project(sp);
+                        next = Some(12);
+                    }
+                    12 if el > 3.0 && ready(self) => {
+                        info["reopen"] = json!({ "preset": self.cleanup().preset.id(), "ok": self.cleanup().preset == Preset::Custom && !self.cleanup().gate });
+                        self.design_tab = DesignTab::Voice; self.clean.details = false;
+                        next = Some(13);
+                    }
+                    13 if el > 1.0 => { if let Some(r) = rect(self, "off") { self.t_click(r.center(), egui::Modifiers::NONE); } next = Some(14); }
+                    14 if idle && el > 1.0 => {
+                        info["off"] = json!({ "preset": self.cleanup().preset.id(), "file": src_file(self), "ok": self.cleanup().preset == Preset::Off && src_file(self).is_none() });
+                        finish = true;
+                    }
+                    _ => {}
+                }
+                self.test_words = info.to_string();
+                if finish || el > 90.0 {
+                    let all = ["start", "clear", "compareBefore", "compareAfter", "compareAgain", "compareStop", "gateOff", "undo", "saved", "reopen", "off"].iter().all(|k| info[*k]["ok"] == true);
+                    info["pass"] = json!(all);
+                    info["stepAtEnd"] = json!(s);
+                    if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&info).unwrap()); }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    t.step = 99;
+                } else if let Some(n) = next { t.step = n; t.t0 = Instant::now(); }
+            }
             ("syncflow", s) if s < 99 => {
                 let rect = |a: &App, k: &str| a.audio.sync_rects.iter().find(|x| x.0 == k).map(|x| x.1);
                 let el = t.t0.elapsed().as_secs_f64();

@@ -12,7 +12,7 @@ fn main() {
     let t1 = std::time::Instant::now();
     let src = std::path::Path::new("F:/aside/sermon-shorts-app/cache/yt/uSE5pZB3gtQ/part_4955_5100.mp4");
     let cancel = Arc::new(AtomicBool::new(false));
-    match sermon_shorts::stt::transcribe(src, Some(0.0), Some(20.0), "", &|st, p, m| { if !m.is_empty() { eprintln!("  알림 {m}"); } else if (p as i64) % 20 == 0 { eprintln!("  인식 {st} {p:.0}%"); } }, cancel) {
+    match sermon_shorts::stt::transcribe(src, Some(0.0), Some(20.0), "", Default::default(), &|st, p, m| { if !m.is_empty() { eprintln!("  알림 {m}"); } else if (p as i64) % 20 == 0 { eprintln!("  인식 {st} {p:.0}%"); } }, cancel) {
         Ok(v) => { let w = v["words"].as_array().map(|a| a.len()).unwrap_or(0); let txt: Vec<&str> = v["words"].as_array().unwrap().iter().take(12).filter_map(|x| x["text"].as_str()).collect(); println!("음성 인식: 단어 {w}개 ({:.1}초) 언어 {} · {}", t1.elapsed().as_secs_f64(), v["language"], txt.join(" ")); }
         Err(e) => println!("음성 인식 실패: {e}"),
     }
