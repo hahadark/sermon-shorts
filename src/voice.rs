@@ -119,14 +119,16 @@ pub fn describe(v: &Voice) -> String {
 }
 
 /// 목소리 크기 재기: 편집한 구간만 이어 붙여 loudnorm 으로 잰다 (소리만 읽어 빠름)
-pub fn analyze(source: &std::path::Path, segments: &[(f64, f64)], v: &Voice) -> Result<Measured, String> {
+/// pre: 재기 전에 걸 필터 (채널 고르기)
+pub fn analyze(source: &std::path::Path, segments: &[(f64, f64)], v: &Voice, pre: Option<&str>) -> Result<Measured, String> {
     let segs: Vec<(f64, f64)> = segments.iter().copied().filter(|(a, b)| b > a).collect();
     if segs.is_empty() { return Err("잴 구간이 없습니다.".into()); }
     let start_t = (segs[0].0 - 1.0).max(0.0);
     let end_t = segs[segs.len() - 1].1 + 1.0;
     let mut fg = String::new();
     for (i, (a, b)) in segs.iter().enumerate() { fg += &format!("[0:a]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS[a{i}]; ", (a - start_t).max(0.0), (b - start_t).max(0.0)); }
-    fg += &format!("{}concat=n={}:v=0:a=1[acat]; [acat]{}[out]", (0..segs.len()).map(|i| format!("[a{i}]")).collect::<String>(), segs.len(), analysis_filter(v));
+    let pre = pre.map(|p| format!("{p},")).unwrap_or_default();
+    fg += &format!("{}concat=n={}:v=0:a=1[acat]; [acat]{pre}{}[out]", (0..segs.len()).map(|i| format!("[a{i}]")).collect::<String>(), segs.len(), analysis_filter(v));
     let out = crate::media::command("ffmpeg").args(["-hide_banner", "-nostats", "-ss", &format!("{start_t:.3}"), "-to", &format!("{end_t:.3}"), "-i"]).arg(source)
         .args(["-vn", "-filter_complex", &fg, "-map", "[out]", "-f", "null", "-"]).output().map_err(|e| e.to_string())?;
     let err = String::from_utf8_lossy(&out.stderr);

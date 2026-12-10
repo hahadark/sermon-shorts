@@ -83,7 +83,7 @@ fn export_clip(ranges: &[(f64, f64)], d: f64, name: &str) -> (PathBuf, Vec<edl::
     let req = export::Request {
         source: src.clone(), out: out.clone(), words: vec![], segs: segs.clone(), lines: vec![], theme: th, crop: export::Crop::default(), fade_ms: 10.0,
         meta: export::Meta { title: String::new(), verse: String::new(), speaker: String::new(), church: String::new() },
-        encoder: export::Encoder::X264, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: d,
+        encoder: export::Encoder::X264, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: d, sound: Default::default(),
     };
     export::run(req, Arc::new(Mutex::new(Default::default()))).expect("내보내기");
     (out, segs)

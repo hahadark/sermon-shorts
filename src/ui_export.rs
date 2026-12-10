@@ -45,6 +45,7 @@ impl App {
             encoder: export::Encoder::Nvenc,
             voice: None, bgm: None, bgm_file: None, bgm_plan: None,
             audio_offset: sermon_shorts::sync::of(&self.project.rest),
+            sound: self.sound(),
         };
         let (voice, bgm) = self.audio_export_params();
         let req = export::Request { voice, bgm, ..req };

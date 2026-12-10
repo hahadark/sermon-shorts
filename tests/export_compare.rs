@@ -56,7 +56,7 @@ fn request(source: &Path, out: PathBuf, with_captions: bool) -> (export::Request
         source: source.to_path_buf(), out, words: ws, segs: segs.clone(), lines: if with_captions { lines.clone() } else { lines.iter().map(|l| edl::Line { text: String::new(), ..l.clone() }).collect() }, theme: th,
         crop: export::Crop::default(), fade_ms: s.fade_ms,
         meta: export::Meta { title: "오늘의 말씀 / 하나님 중심의 *기도*".into(), verse: "마태복음 6:13".into(), speaker: "설교자".into(), church: "시험교회".into() },
-        encoder: export::Encoder::X264, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: 0.0,
+        encoder: export::Encoder::X264, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: 0.0, sound: Default::default(),
     };
     (req, segs, lines)
 }

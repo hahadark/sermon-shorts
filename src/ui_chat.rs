@@ -620,10 +620,11 @@ impl App {
             card.step("stt", Some(format!("{}로 다시 알아듣는 중", sermon_shorts::stt::engine_label())), Some("준비 중".into()));
             card.hint = Hint::Stt; card.pct = None; card.stoppable = true; card.t0 = Instant::now();
             let (path, terms) = (lf.path.clone(), self.settings["churchTerms"].as_str().unwrap_or("").to_string());
+            let channel = if path == self.project.source_path { self.channel() } else { Default::default() };
             self.start_job(card, Next::Retime { plan, replay, first, subs, fallback: wv }, move |prog, cancel| {
                 let p = prog.clone();
                 let cb = move |stage: &str, pct: f64, _m: &str| { if stage == "warn" { return; } let mut g = p.lock().unwrap(); g.stage = "stt".into(); g.pct = (pct.is_finite() && pct >= 0.0).then_some(if stage == "done" { 100.0 } else { pct }); g.n += 1; };
-                Out::Stt(sermon_shorts::stt::transcribe(&path, None, None, &terms, &cb, cancel).map_err(|e| e.to_string()))
+                Out::Stt(sermon_shorts::stt::transcribe(&path, None, None, &terms, channel, &cb, cancel).map_err(|e| e.to_string()))
             });
             return;
         }

@@ -141,7 +141,7 @@ fn small_request(dir: &Path, out: PathBuf) -> export::Request {
     let th = theme::normalize(Some(&serde_json::from_str::<Value>(include_str!("../assets/themes/basic-blank.json")).unwrap()));
     export::Request { source: src, out, words: ws, segs, lines, theme: th, crop: export::Crop::default(), fade_ms: s.fade_ms,
         meta: export::Meta { title: "저장 시험".into(), verse: String::new(), speaker: String::new(), church: String::new() },
-        encoder: export::Encoder::X264, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: 0.0 }
+        encoder: export::Encoder::X264, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: 0.0, sound: Default::default() }
 }
 
 #[test]

@@ -6,6 +6,7 @@ use crate::*;
 use sermon_shorts::voice::{self, Measured, Voice};
 use sermon_shorts::vox_dsp::Fx;
 use sermon_shorts::sync;
+use sermon_shorts::audio_ch::{self, Channel};
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -27,6 +28,14 @@ pub(crate) struct State {
     pub sync_rects: Vec<(&'static str, egui::Rect)>,
     /// 0.5배속 반복 듣기 중인 출력 구간
     pub slow: Option<(f64, f64)>,
+    /// 좌우 크기 재는 중 (영상 경로, 결과)
+    pub ch_measuring: Option<Receiver<(PathBuf, Option<(f64, f64)>)>>,
+    /// 지금 영상의 좌우 크기 (dB)
+    pub ch_levels: Option<(f64, f64)>,
+    /// "한쪽만 쓸까요?" 창: (권하는 채널, 물음)
+    pub ch_ask: Option<(Channel, String)>,
+    /// 채널 단추·물음 창 단추 자리 (시험용)
+    pub ch_rects: Vec<(&'static str, egui::Rect)>,
 }
 
 const ERR: Color32 = Color32::from_rgb(0xb9, 0x1c, 0x1c);
@@ -54,11 +63,103 @@ impl App {
         if !force && voice::measured_fits(&v, &voice::seg_key(&segs)) { return; }
         self.audio.measure_err.clear();
         let src = self.project.source_path.clone();
+        let pre = self.channel().filter();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || { let _ = tx.send(voice::analyze(&src, &segs, &v)); });
+        std::thread::spawn(move || { let _ = tx.send(voice::analyze(&src, &segs, &v, pre)); });
         self.audio.measuring = Some(rx);
     }
     pub(crate) fn voice_measuring(&self) -> bool { self.audio.measuring.is_some() }
+    /// 지금 고른 소리 채널 (프로젝트 audioChannel)
+    pub(crate) fn channel(&self) -> Channel { audio_ch::of(&self.project.rest) }
+    /// 채널 바꾸기 (되돌리기 기록·저장 표시·미리보기 바로)
+    pub(crate) fn change_channel(&mut self, c: Channel) {
+        if audio_ch::saved(&self.project.rest) == Some(c) { return; }
+        let same_sound = self.channel() == c;
+        self.push_undo();
+        self.project.rest.insert(audio_ch::KEY.into(), json!(c.id()));
+        if !same_sound { self.forget_loudness(); }
+        self.push_undo();
+        self.unsaved = true;
+    }
+    /// 소리가 달라지면 재 둔 목소리 크기는 버린다 (자동 맞춤이면 다시 잰다)
+    pub(crate) fn forget_loudness(&mut self) {
+        let mut v = self.voice();
+        if v.measured.take().is_some() { self.project.rest.insert("voice".into(), v.to_json()); }
+        self.audio.measuring = None;
+        self.audio.stable_key.clear();
+    }
+    /// 내보내기에 넘길 소리 다듬기
+    pub(crate) fn sound(&self) -> export::Sound { export::Sound { channel: self.channel() } }
+    /// 영상을 열면 좌우 크기를 뒤에서 잰다
+    pub(crate) fn measure_channels(&mut self) {
+        self.audio.ch_levels = None; self.audio.ch_ask = None; self.audio.ch_measuring = None;
+        let (path, dur, ch) = (self.project.source_path.clone(), self.player.probe.duration, self.player.probe.channels);
+        if ch < 2 { return; }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { let l = audio_ch::measure(&path, dur, ch); let _ = tx.send((path, l)); });
+        self.audio.ch_measuring = Some(rx);
+    }
+    fn poll_channels(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.audio.ch_measuring else { return };
+        let Ok((path, levels)) = rx.try_recv() else { ctx.request_repaint_after(std::time::Duration::from_millis(200)); return };
+        self.audio.ch_measuring = None;
+        if path != self.project.source_path { return; }
+        self.audio.ch_levels = levels;
+        // 이미 골라 둔 프로젝트에는 묻지 않는다
+        if audio_ch::saved(&self.project.rest).is_none() { self.audio.ch_ask = levels.and_then(|(l, r)| audio_ch::advice(l, r)); }
+    }
+    /// "왼쪽 소리가 거의 없습니다. 오른쪽만 쓸까요?"
+    fn channel_ask_window(&mut self, ctx: &egui::Context) {
+        let Some((use_, q)) = self.audio.ch_ask.clone() else { return };
+        let mut pick = None;
+        let mut rects = vec![];
+        egui::Window::new(RichText::new("소리 채널").family(style::bold()).size(17.0)).id(egui::Id::unique("channel-ask")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_max_width(440.0);
+            ui.label(RichText::new(&q).size(14.5).color(style::TEXT));
+            if let Some((l, r)) = self.audio.ch_levels {
+                let d = |x: f64| if x <= -90.0 { "무음".to_string() } else { format!("{x:.0} dB") };
+                ui.label(RichText::new(format!("왼쪽 {} · 오른쪽 {}", d(l), d(r))).size(12.0).color(style::MUTED));
+            }
+            ui.label(RichText::new("나중에 [목소리] 탭의 '소리 채널'에서 바꿀 수 있습니다.").size(12.0).color(style::MUTED));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let r = style::primary(ui, None, &format!("{} 쓰기", use_.label()));
+                rects.push(("ask-yes", r.rect));
+                if r.clicked() { pick = Some(use_); }
+                let r = style::tool(ui, "x", "그대로 두기");
+                rects.push(("ask-no", r.rect));
+                if r.clicked() { pick = Some(Channel::Stereo); }
+            });
+        });
+        self.audio.ch_rects.retain(|x| !x.0.starts_with("ask-"));
+        self.audio.ch_rects.extend(rects);
+        if let Some(c) = pick { self.audio.ch_ask = None; self.change_channel(c); }
+    }
+
+    /// [목소리] 탭의 "소리 채널" 줄
+    fn channel_row(&mut self, ui: &mut egui::Ui, label_w: f32) {
+        let cur = self.channel();
+        let can = self.player.path.is_none() || self.player.probe.channels >= 2;
+        let mut pick = None;
+        let mut rects = vec![];
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(label_w, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| ui.label(RichText::new("소리 채널").size(13.0).color(style::MUTED)));
+            ui.add_enabled_ui(can, |ui| {
+                egui::ComboBox::from_id_salt("audio-channel").width((ui.available_width() - 8.0).max(150.0)).selected_text(RichText::new(cur.label()).size(13.0)).show_ui(ui, |ui| {
+                    for c in Channel::ALL { let r = ui.selectable_label(c == cur, c.label()); rects.push((c.id(), r.rect)); if r.clicked() { pick = Some(c); } }
+                }).response.on_hover_text("마이크가 한쪽에만 녹음됐을 때 그쪽만 씁니다. 미리보기·내보내기·음성 인식에 모두 적용됩니다").rect
+            }).inner;
+        });
+        if !can { ui.horizontal(|ui| { ui.add_space(label_w + ui.spacing().item_spacing.x); ui.label(RichText::new("이 영상의 소리는 한 채널입니다").size(11.5).color(style::MUTED)); }); }
+        else if let Some((l, r)) = self.audio.ch_levels {
+            let d = |x: f64| if x <= -90.0 { "무음".to_string() } else { format!("{x:.0} dB") };
+            ui.horizontal(|ui| { ui.add_space(label_w + ui.spacing().item_spacing.x); ui.label(RichText::new(format!("원본 크기: 왼쪽 {} · 오른쪽 {}", d(l), d(r))).size(11.5).color(style::MUTED)); });
+        }
+        self.audio.ch_rects.retain(|x| x.0.starts_with("ask-"));
+        self.audio.ch_rects.extend(rects);
+        if let Some(c) = pick { self.change_channel(c); }
+    }
+
     /// 음성 싱크 오프셋 (초, 프로젝트 audioOffset)
     pub(crate) fn audio_offset(&self) -> f64 { sync::of(&self.project.rest) }
     /// 음성 싱크 바꾸기 (되돌리기 기록·저장 표시·미리보기 바로)
@@ -129,8 +230,11 @@ impl App {
             }
             if v.mode == "auto" { ctx.request_repaint_after(std::time::Duration::from_millis(500)); }
         }
+        self.poll_channels(ctx);
+        self.channel_ask_window(ctx);
         // 미리보기 소리 길
         if !self.audio.sync_drag { self.apply_sync(); }
+        self.player.set_audio_src(sermon_shorts::player::AudioSrc { file: None, filter: self.channel().filter().map(String::from) });
         self.check_slow_loop();
         let fx = Fx::of(&self.voice());
         if let Ok(mut f) = self.player.fx.lock() { if *f != fx { *f = fx; } }
@@ -261,6 +365,8 @@ impl App {
             let (fill, col, stroke) = if on { (Color32::from_rgb(0xff, 0xfb, 0xeb), Color32::from_rgb(0xb4, 0x53, 0x09), Color32::from_rgb(0xf5, 0x9e, 0x0b)) } else { (Color32::TRANSPARENT, style::FAINT, style::BORDER) };
             egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, stroke)).corner_radius(CornerRadius::same(255)).inner_margin(egui::Margin::symmetric(7, 1)).show(ui, |ui| { ui.label(RichText::new("리미터").size(10.5).family(style::bold()).color(col)); }).response.on_hover_text("리미터가 큰 소리를 누르는 중");
         });
+        ui.add_space(4.0);
+        self.channel_row(ui, label_w);
         // 소리 위치: 소리를 늦추거나 앞당김 (미리보기·내보내기 같이)
         ui.add_space(4.0);
         self.sync_row(ui, label_w);

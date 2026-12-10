@@ -109,7 +109,7 @@ pub fn load_video_whisper(shared: &Shared, url: &str, progress: Arc<dyn Fn(&str,
     if cancel.load(Ordering::Relaxed) { return Err(CANCELLED.into()); }
     let p2 = progress.clone();
     let pr = move |stage: &str, pct: f64, _m: &str| { if stage != "warn" { p2("transcribe", if pct.is_finite() && pct >= 0.0 { Some(pct) } else { None }); } };
-    let res = crate::stt::transcribe(&a.file, None, None, "", &pr, cancel.clone());
+    let res = crate::stt::transcribe(&a.file, None, None, "", Default::default(), &pr, cancel.clone());
     if cancel.load(Ordering::Relaxed) { return Err(CANCELLED.into()); }
     let res = res.map_err(|e| e.to_string())?;
     let raw = res["words"].as_array().cloned().unwrap_or_default();

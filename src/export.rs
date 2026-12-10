@@ -56,7 +56,13 @@ pub struct Request {
     /// 음성 싱크 오프셋 (초, + 는 소리를 늦춤, 프로젝트 audioOffset). 0 이면 인자가 Electron 과 똑같다.
     /// segs·lines 는 소리 기준 시각이고, 화면을 원본 + 오프셋에서 가져온다 (sync)
     pub audio_offset: f64,
+    /// 소리 다듬기 (채널 고르기·목소리 보정). 기본값이면 원본 소리 그대로
+    pub sound: Sound,
 }
+
+/// 내보낼 때 원본 소리에 할 일
+#[derive(Clone, Default)]
+pub struct Sound { pub channel: crate::audio_ch::Channel }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Encoder { Nvenc, X264 }
@@ -302,10 +308,11 @@ pub fn build_args_grid(r: &Request, temp: &Path, line_images: &[Vec<LineImage>],
     let footer_filter = if fade_in > 0.0 { format!("format=rgba,fade=t=in:st=0:d={}:alpha=1", js_num(fade_in)) } else { "format=rgba".into() };
     fg += &format!("[basev][1:v]overlay=x=0:y=0:shortest=1[ovl1]; [2:v]{footer_filter}[footer]; [ovl1][footer]overlay=x=0:y=0:shortest=1[ovl2]; ");
     fg += "[ovl2][3:v]overlay=x=0:y=0:shortest=1,format=yuv420p[vout]";
-    // 목소리 크기: (작은 말소리 고르게) → 키우기 → 리미터. 배경음악은 그 뒤에 얹는다
+    // 채널 고르기 → 목소리 크기: (작은 말소리 고르게) → 키우기 → 리미터. 배경음악은 그 뒤에 얹는다
     let mut speech = "[acat]".to_string();
+    if let Some(c) = r.sound.channel.filter() { fg += &format!("; [acat]{c}[ach]"); speech = "[ach]".into(); }
     if let Some(v) = &r.voice {
-        let vf = crate::voice::ffmpeg_filter(&crate::voice::normalize(v), "[acat]", "[avox]");
+        let vf = crate::voice::ffmpeg_filter(&crate::voice::normalize(v), &speech, "[avox]");
         if !vf.is_empty() { fg += &format!("; {vf}"); speech = "[avox]".into(); }
     }
     let mut audio_out = speech.clone();
@@ -453,7 +460,7 @@ pub fn run(mut r: Request, progress: Arc<Mutex<Progress>>) -> Result<Done, Strin
         let segs: Vec<(f64, f64)> = r.segs.iter().map(|s| (s.start, s.end)).collect();
         if n.mode == "auto" && !crate::voice::measured_fits(&n, &crate::voice::seg_key(&segs)) {
             set(0.0, "목소리 크기 재는 중");
-            n.measured = Some(crate::voice::analyze(&r.source, &segs, &n)?);
+            n.measured = Some(crate::voice::analyze(&r.source, &segs, &n, r.sound.channel.filter())?);
         }
         r.voice = Some(n.to_json());
     }

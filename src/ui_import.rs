@@ -137,7 +137,7 @@ fn when(at_ms: f64) -> String {
 
 impl App {
     /// 창이 떠 있으면 편집 화면 단축키를 막는다 (기존 SS.state.dialogOpen)
-    pub(crate) fn dialog_open(&self) -> bool { self.import.dlg.is_some() || self.export_view.is_some() || self.asv.browser.is_some() || self.prefs.open.is_some() || self.bgm.lib.is_some() || self.bgm.mgr.is_some() || self.help_open || self.licenses_open || self.sys.open || self.ai.open || self.rec.open || self.theme_ed.ed.is_some() }
+    pub(crate) fn dialog_open(&self) -> bool { self.import.dlg.is_some() || self.export_view.is_some() || self.asv.browser.is_some() || self.prefs.open.is_some() || self.bgm.lib.is_some() || self.bgm.mgr.is_some() || self.help_open || self.licenses_open || self.sys.open || self.ai.open || self.rec.open || self.theme_ed.ed.is_some() || self.audio.ch_ask.is_some() }
 
     /// 파일 → 유튜브에서 가져오기 (Ctrl+U)
     pub(crate) fn cmd_youtube(&mut self) {
@@ -568,13 +568,14 @@ impl App {
             let (tx, rx) = std::sync::mpsc::channel();
             let (path, prog, cancel) = (d.path.clone(), d.prog.clone(), d.cancel.clone());
             let terms = self.settings["churchTerms"].as_str().unwrap_or("").to_string();
+            let channel = if path == self.project.source_path { self.channel() } else { Default::default() };
             std::thread::spawn(move || {
                 let cb = move |st: &str, pct: f64, msg: &str| {
                     if !msg.is_empty() || pct < 0.0 { return; }
                     let name = match st { "extract" => "오디오 추출 중", "stt" => "음성 인식 중", "align" => "단어 정렬 중", "done" => "완료", x => x };
                     *prog.lock().unwrap() = (pct, format!("{name}… {pct:.0}%"));
                 };
-                let r = stt::transcribe(&path, Some(s), e, &terms, &cb, cancel).map_err(|e| e.to_string());
+                let r = stt::transcribe(&path, Some(s), e, &terms, channel, &cb, cancel).map_err(|e| e.to_string());
                 let _ = tx.send(r);
             });
             d.rx = Some(rx);

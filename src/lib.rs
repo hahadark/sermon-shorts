@@ -60,6 +60,7 @@ pub mod settings;
 pub mod voice;
 pub mod vox_dsp;
 pub mod sync;
+pub mod audio_ch;
 pub mod savefile;
 pub mod bgm;
 pub mod llm;

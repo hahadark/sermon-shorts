@@ -41,6 +41,10 @@ pub fn locate(spans: &[Span], out_t: f64) -> Option<(usize, f64)> {
     None
 }
 
+/// 미리보기 소리를 어디서·어떻게 읽을지: file 이 있으면 원본 대신 그 파일(목소리 보정한 소리, 원본과 같은 시각), filter 는 ffmpeg 소리 필터
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AudioSrc { pub file: Option<PathBuf>, pub filter: Option<String> }
+
 pub struct Frame { pub out_t: f64, pub w: usize, pub h: usize, pub rgba: Vec<u8> }
 
 /// 미리보기에 섞을 배경음악: 48kHz 두 채널로 풀어 둔 곡 + 배치 (bgm::plan)
@@ -98,12 +102,14 @@ pub struct Player {
     audio_offset: f64,
     /// 재생 속도 (1.0 보통, 0.5 느리게: 싱크 맞출 때)
     speed: f64,
+    /// 소리를 읽는 곳 (채널 고르기·보정한 소리)
+    audio_src: AudioSrc,
 }
 
 #[derive(Default, Clone, Debug)]
 pub struct Stats { pub shown: u64, pub late: u64, pub underruns: u64 }
 
-impl Default for Player { fn default() -> Self { Self { path: None, probe: Default::default(), spans: vec![], out_t: 0.0, frame: None, preview_w: 0, preview_h: 0, run: None, pending: None, stats: Stats::default(), still_rx: None, last_underruns: 0, fx: Default::default(), meter: Default::default(), bgm: Default::default(), audio_offset: 0.0, speed: 1.0 } } }
+impl Default for Player { fn default() -> Self { Self { path: None, probe: Default::default(), spans: vec![], out_t: 0.0, frame: None, preview_w: 0, preview_h: 0, run: None, pending: None, stats: Stats::default(), still_rx: None, last_underruns: 0, fx: Default::default(), meter: Default::default(), bgm: Default::default(), audio_offset: 0.0, speed: 1.0, audio_src: Default::default() } } }
 
 impl Player {
     pub fn open(&mut self, path: &Path) -> Result<()> {
@@ -170,7 +176,7 @@ impl Player {
         let Some(path) = self.path.clone() else { return };
         if self.spans.is_empty() { return; }
         if self.out_t >= self.duration() - 0.02 { self.out_t = 0.0; }
-        self.run = Some(start_run(&path, &self.spans, self.out_t, self.preview_w, self.preview_h, self.probe.has_video, self.probe.has_audio, self.fx.clone(), self.meter.clone(), self.bgm.clone(), self.audio_offset, self.speed));
+        self.run = Some(start_run(&path, &self.spans, self.out_t, self.preview_w, self.preview_h, self.probe.has_video, self.probe.has_audio, self.fx.clone(), self.meter.clone(), self.bgm.clone(), self.audio_offset, self.speed, self.audio_src.clone()));
         self.pending = None;
     }
     /// 음성 싱크 오프셋 (초)
@@ -183,6 +189,14 @@ impl Player {
         if (d - self.audio_offset).abs() < 1e-9 { return; }
         self.audio_offset = d;
         self.restart();
+    }
+    pub fn audio_src(&self) -> &AudioSrc { &self.audio_src }
+    /// 소리 읽는 곳 바꾸기: 재생 중이면 지금 자리에서 다시 시작
+    pub fn set_audio_src(&mut self, a: AudioSrc) {
+        if a == self.audio_src { return; }
+        self.audio_src = a;
+        if self.playing() { self.stop(); self.play(); }
+        else if self.paused() { self.stop(); }
     }
     pub fn speed(&self) -> f64 { self.speed }
     /// 재생 속도 (소리 높이는 그대로)
@@ -278,7 +292,7 @@ fn spans_from(spans: &[Span], from: f64) -> Vec<Span> {
     v
 }
 
-fn start_run(path: &Path, spans: &[Span], from: f64, w: usize, h: usize, has_video: bool, has_audio: bool, fx: Arc<Mutex<crate::vox_dsp::Fx>>, meter: Arc<Mutex<crate::vox_dsp::Meter>>, bgm: Arc<Mutex<Option<BgmMix>>>, offset: f64, speed: f64) -> Run {
+fn start_run(path: &Path, spans: &[Span], from: f64, w: usize, h: usize, has_video: bool, has_audio: bool, fx: Arc<Mutex<crate::vox_dsp::Fx>>, meter: Arc<Mutex<crate::vox_dsp::Meter>>, bgm: Arc<Mutex<Option<BgmMix>>>, offset: f64, speed: f64, src: AudioSrc) -> Run {
     let stop = Arc::new(AtomicBool::new(false));
     let children = Killer(Arc::new(Mutex::new(vec![])));
     let todo = spans_from(spans, from);
@@ -304,7 +318,7 @@ fn start_run(path: &Path, spans: &[Span], from: f64, w: usize, h: usize, has_vid
                 audio = true;
                 stream = Some(s);
                 let (path, todo, stop, kids, done) = (path.to_path_buf(), todo, stop.clone(), Killer(children.0.clone()), done_audio.clone());
-                thread::spawn(move || audio_worker(&path, &todo, speed, prod, &stop, &kids, &done));
+                thread::spawn(move || audio_worker(&path, &todo, &src, speed, prod, &stop, &kids, &done));
             }
             Err(e) => eprintln!("소리 장치를 열지 못했습니다: {e}"),
         }
@@ -313,7 +327,10 @@ fn start_run(path: &Path, spans: &[Span], from: f64, w: usize, h: usize, has_vid
 }
 
 /// 미리보기 소리 길을 스피커 대신 메모리로 (시험·측정용): 출력 시각 from 부터 끝까지 48kHz 두 채널
-pub fn decode_preview_audio(path: &Path, spans: &[Span], from: f64, speed: f64) -> Vec<f32> {
+pub fn decode_preview_audio(path: &Path, spans: &[Span], from: f64, speed: f64) -> Vec<f32> { decode_preview_sound(path, &AudioSrc::default(), spans, from, speed) }
+
+/// decode_preview_audio 와 같고, 소리 읽는 곳(채널·보정)을 정해서
+pub fn decode_preview_sound(path: &Path, src: &AudioSrc, spans: &[Span], from: f64, speed: f64) -> Vec<f32> {
     let rb = HeapRb::<f32>::new(RATE as usize * CH * 2);
     let (prod, mut cons) = rb.split();
     let stop = Arc::new(AtomicBool::new(false));
@@ -321,7 +338,8 @@ pub fn decode_preview_audio(path: &Path, spans: &[Span], from: f64, speed: f64) 
     let kids = Killer(Arc::new(Mutex::new(vec![])));
     let todo = spans_from(spans, from);
     let (p2, st2, k2, d2) = (path.to_path_buf(), stop.clone(), Killer(kids.0.clone()), done.clone());
-    let h = thread::spawn(move || audio_worker(&p2, &todo, speed, prod, &st2, &k2, &d2));
+    let src = src.clone();
+    let h = thread::spawn(move || audio_worker(&p2, &todo, &src, speed, prod, &st2, &k2, &d2));
     let mut out = vec![];
     let mut buf = vec![0f32; 8192];
     loop {
@@ -349,7 +367,7 @@ pub fn decode_preview_video(path: &Path, spans: &[Span], from: f64, offset: f64,
 }
 
 /// 구간 하나를 ffmpeg 로 푸는 프로세스 (stdout 을 읽는다)
-fn spawn_piece(path: &Path, s: &Span, video: Option<(usize, usize)>, speed: f64) -> Option<Child> {
+fn spawn_piece(path: &Path, s: &Span, video: Option<(usize, usize)>, speed: f64, filter: Option<&str>) -> Option<Child> {
     let mut c = media::command("ffmpeg");
     // -t 는 입력 쪽에 (느리게 들을 때 늘어난 길이가 잘리지 않게)
     c.args(["-v", "error", "-nostdin", "-ss", &format!("{:.6}", s.src_start), "-t", &format!("{:.6}", s.dur())]).arg("-i").arg(path);
@@ -357,7 +375,9 @@ fn spawn_piece(path: &Path, s: &Span, video: Option<(usize, usize)>, speed: f64)
         Some((w, h)) => { c.args(["-an", "-vf", &format!("fps={PREVIEW_FPS},scale={w}:{h}:flags=bilinear"), "-pix_fmt", "rgba", "-f", "rawvideo", "-"]); }
         None => {
             c.arg("-vn");
-            if speed != 1.0 { c.args(["-af", &format!("atempo={speed}")]); }
+            let tempo = (speed != 1.0).then(|| format!("atempo={speed}"));
+            let af: Vec<&str> = filter.into_iter().chain(tempo.as_deref()).collect();
+            if !af.is_empty() { c.args(["-af", &af.join(",")]); }
             c.args(["-ac", "2", "-ar", &RATE.to_string(), "-f", "f32le", "-"]);
         }
     }
@@ -375,7 +395,7 @@ fn video_worker(path: &Path, todo: &[Span], offset: f64, w: usize, h: usize, tx:
             // 화면은 소리 구간 + 오프셋에서. 원본 0초 앞은 첫 장면을 붙든다 (lead 장)
             let win = crate::sync::video_window(s.src_start, s.src_end, offset);
             let piece = Span { src_start: win.src_start, src_end: win.src_end.max(win.src_start + 0.1), out_start: s.out_start };
-            let out = spawn_piece(path, &piece, Some((w, h)), 1.0).map(|mut c| { let o = c.stdout.take(); kids.add(c); o }).flatten();
+            let out = spawn_piece(path, &piece, Some((w, h)), 1.0, None).map(|mut c| { let o = c.stdout.take(); kids.add(c); o }).flatten();
             queue.push_back((s, (win.lead * PREVIEW_FPS).round() as u64, out));
             *next += 1;
         }
@@ -400,14 +420,14 @@ fn video_worker(path: &Path, todo: &[Span], offset: f64, w: usize, h: usize, tx:
     }
 }
 
-fn audio_worker(path: &Path, todo: &[Span], speed: f64, mut prod: HeapProd<f32>, stop: &AtomicBool, kids: &Killer, done: &AtomicBool) {
+fn audio_worker(path: &Path, todo: &[Span], src: &AudioSrc, speed: f64, mut prod: HeapProd<f32>, stop: &AtomicBool, kids: &Killer, done: &AtomicBool) {
     let mut queue: VecDeque<(usize, Option<std::process::ChildStdout>)> = VecDeque::new();
     let mut next = 0;
     let launch = |queue: &mut VecDeque<_>, next: &mut usize| {
         if *next < todo.len() {
             let s = todo[*next];
             let want = (s.dur() / speed * RATE as f64).round() as usize;
-            let out = spawn_piece(path, &s, None, speed).map(|mut c| { let o = c.stdout.take(); kids.add(c); o }).flatten();
+            let out = spawn_piece(src.file.as_deref().unwrap_or(path), &s, None, speed, src.filter.as_deref()).map(|mut c| { let o = c.stdout.take(); kids.add(c); o }).flatten();
             queue.push_back((want, out));
             *next += 1;
         }

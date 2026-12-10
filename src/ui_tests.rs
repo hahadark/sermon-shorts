@@ -2309,6 +2309,64 @@ impl App {
                 self.test_words = info.to_string();
                 t.step = s + 1; t.t0 = Instant::now();
             }            // 음성 싱크: [목소리] 탭 단추 → 되돌리기·다시 → 재생 중 바꾸면 플레이어가 새 값으로 → 저장 → 다시 열기 → 숫자 칸 입력
+            // 소리 채널 (한쪽이 무음인 영상): 여는 즉시 묻는 창 → [오른쪽만 쓰기] → 미리보기 필터 → 되돌리기 → 저장 → 다시 열면 안 묻는다
+            ("channelflow", s) if s < 99 => {
+                let rect = |a: &App, k: &str| a.audio.ch_rects.iter().find(|x| x.0 == k).map(|x| x.1);
+                let el = t.t0.elapsed().as_secs_f64();
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap_or(json!({}));
+                let idle = self.test_input.is_empty();
+                let filter = |a: &App| a.player.audio_src().filter.clone().unwrap_or_default();
+                let mut next = None;
+                let mut finish = false;
+                match s {
+                    0 if el > 5.0 => {
+                        info["asked"] = json!({ "question": self.audio.ch_ask.as_ref().map(|x| x.1.clone()), "levels": self.audio.ch_levels, "ok": self.audio.ch_ask.as_ref().is_some_and(|x| x.1 == "왼쪽 소리가 거의 없습니다. 오른쪽만 쓸까요?") });
+                        self.design_tab = DesignTab::Voice; self.panes.tabs = 600.0;
+                        next = Some(1);
+                    }
+                    1 if el > 1.0 => { shot(ctx, std::env::var("SS_SHOT2").ok().map(PathBuf::from), false); next = Some(2); }
+                    2 if el > 0.8 => { if let Some(r) = rect(self, "ask-yes") { self.t_click(r.center(), egui::Modifiers::NONE); } next = Some(3); }
+                    3 if idle && el > 1.0 => {
+                        info["chose"] = json!({ "channel": self.channel().id(), "filter": filter(self), "askClosed": self.audio.ch_ask.is_none(), "ok": self.channel().id() == "right" && filter(self).contains("c0=c1") && self.audio.ch_ask.is_none() && self.unsaved });
+                        self.player.seek(0.0); self.player.play(); self.audio.max_peak_db = -100.0;
+                        next = Some(4);
+                    }
+                    4 if el > 4.0 => {
+                        info["playing"] = json!({ "peakDb": self.audio.max_peak_db, "ok": self.player.playing() && self.audio.max_peak_db > -30.0 });
+                        shot(ctx, std::env::var("SS_SHOT3").ok().map(PathBuf::from), false);
+                        next = Some(5);
+                    }
+                    5 if el > 0.8 => {
+                        self.player.stop();
+                        self.undo();
+                        next = Some(6);
+                    }
+                    6 if el > 0.8 => {
+                        info["undo"] = json!({ "channel": self.channel().id(), "filter": filter(self), "ok": self.channel().id() == "stereo" && filter(self).is_empty() });
+                        self.redo();
+                        let sp = PathBuf::from(t.report.clone().unwrap()).with_extension("sshorts");
+                        self.project_path = Some(sp.clone()); self.save_project(false);
+                        let raw: Value = std::fs::read(&sp).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+                        info["saved"] = json!({ "raw": raw["audioChannel"], "ok": raw["audioChannel"] == "right" });
+                        self.open_project(sp);
+                        next = Some(7);
+                    }
+                    7 if el > 5.0 => {
+                        info["reopen"] = json!({ "channel": self.channel().id(), "asked": self.audio.ch_ask.is_some(), "filter": filter(self), "ok": self.channel().id() == "right" && self.audio.ch_ask.is_none() && filter(self).contains("c0=c1") });
+                        finish = true;
+                    }
+                    _ => {}
+                }
+                self.test_words = info.to_string();
+                if finish || el > 60.0 {
+                    let all = ["asked", "chose", "playing", "undo", "saved", "reopen"].iter().all(|k| info[*k]["ok"] == true);
+                    info["pass"] = json!(all);
+                    info["stepAtEnd"] = json!(s);
+                    if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&info).unwrap()); }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    t.step = 99;
+                } else if let Some(n) = next { t.step = n; t.t0 = Instant::now(); }
+            }
             ("syncflow", s) if s < 99 => {
                 let rect = |a: &App, k: &str| a.audio.sync_rects.iter().find(|x| x.0 == k).map(|x| x.1);
                 let el = t.t0.elapsed().as_secs_f64();
