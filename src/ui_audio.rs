@@ -21,10 +21,12 @@ pub(crate) struct State {
     /// 미터 시험용: 재생 중 가장 큰 값 (dB), 섞은 배경음악 최고값
     pub max_peak_db: f32,
     pub max_bgm_peak: f32,
-    /// 음성 싱크 숫자 칸을 끄는 중 (놓을 때 미리보기에 반영)
+    /// 소리 위치 숫자 칸을 끄는 중 (놓을 때 미리보기에 반영)
     pub sync_drag: bool,
-    /// 음성 싱크 단추 자리 (시험용: "-50" "-10" "value" "+10" "+50" "reset")
+    /// 소리 위치 단추 자리 (시험용: "-0.1" "-0.01" "value" "+0.01" "+0.1" "reset" "slow")
     pub sync_rects: Vec<(&'static str, egui::Rect)>,
+    /// 0.5배속 반복 듣기 중인 출력 구간
+    pub slow: Option<(f64, f64)>,
 }
 
 const ERR: Color32 = Color32::from_rgb(0xb9, 0x1c, 0x1c);
@@ -62,12 +64,45 @@ impl App {
     /// 음성 싱크 바꾸기 (되돌리기 기록·저장 표시·미리보기 바로)
     pub(crate) fn change_sync(&mut self, d: f64) {
         let d = sync::clamp(d);
-        if d == self.audio_offset() { self.player.set_audio_offset(d); return; }
+        if d == self.audio_offset() { self.apply_sync(); return; }
         self.push_undo();
         sync::set(&mut self.project.rest, d);
         self.push_undo();
         self.unsaved = true;
+        self.apply_sync();
+    }
+    /// 프로젝트의 소리 위치를 미리보기에 반영 (구간을 프레임에 맞추는 자리도 달라지므로 다시 계산)
+    fn apply_sync(&mut self) {
+        let d = self.audio_offset();
+        if (self.player.audio_offset() - d).abs() < 1e-9 { return; }
         self.player.set_audio_offset(d);
+        self.dirty = true;
+        // 느리게 반복해 듣는 중이면 처음부터 다시 들려준다
+        if let Some((from, _)) = self.audio.slow { self.player.seek(from); }
+    }
+
+    /// 0.5배속 반복 듣기 켜기·끄기: 지금 자리 앞뒤 4초를 느리게 되풀이
+    pub(crate) fn toggle_slow_loop(&mut self) {
+        if self.audio.slow.take().is_some() {
+            self.player.stop(); self.trim_loop = None; self.player.set_speed(1.0);
+            return;
+        }
+        if self.player.path.is_none() { return; }
+        if self.dirty { self.recompute(); }
+        let dur = self.player.duration();
+        let from = (self.player.out_t - 0.5).min(dur - 4.0).max(0.0);
+        let to = (from + 4.0).min(dur - 0.05).max(from + 0.3);
+        self.player.stop();
+        self.player.set_speed(0.5);
+        self.player.seek(from);
+        self.player.play();
+        self.trim_loop = Some((from, to, true));
+        self.audio.slow = Some((from, to));
+    }
+    /// 다른 것이 재생을 가져가면 (멈춤·다른 구간 듣기) 보통 속도로
+    fn check_slow_loop(&mut self) {
+        let Some((from, to)) = self.audio.slow else { return };
+        if self.trim_loop != Some((from, to, true)) || !self.player.playing() { self.audio.slow = None; self.player.set_speed(1.0); }
     }
 
     /// 매 화면: 잰 값 받기 · 편집이 바뀌면 다시 재기 · 미리보기 소리 길 · 미터
@@ -95,7 +130,8 @@ impl App {
             if v.mode == "auto" { ctx.request_repaint_after(std::time::Duration::from_millis(500)); }
         }
         // 미리보기 소리 길
-        if !self.audio.sync_drag { let d = self.audio_offset(); self.player.set_audio_offset(d); }
+        if !self.audio.sync_drag { self.apply_sync(); }
+        self.check_slow_loop();
         let fx = Fx::of(&self.voice());
         if let Ok(mut f) = self.player.fx.lock() { if *f != fx { *f = fx; } }
         // 미터 (-48 ~ 0 dB, 최고값 1.5초 유지)
@@ -225,7 +261,7 @@ impl App {
             let (fill, col, stroke) = if on { (Color32::from_rgb(0xff, 0xfb, 0xeb), Color32::from_rgb(0xb4, 0x53, 0x09), Color32::from_rgb(0xf5, 0x9e, 0x0b)) } else { (Color32::TRANSPARENT, style::FAINT, style::BORDER) };
             egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, stroke)).corner_radius(CornerRadius::same(255)).inner_margin(egui::Margin::symmetric(7, 1)).show(ui, |ui| { ui.label(RichText::new("리미터").size(10.5).family(style::bold()).color(col)); }).response.on_hover_text("리미터가 큰 소리를 누르는 중");
         });
-        // 음성 싱크: 소리를 ms 단위로 늦추거나 앞당김 (미리보기·내보내기 같이)
+        // 소리 위치: 소리를 늦추거나 앞당김 (미리보기·내보내기 같이)
         ui.add_space(4.0);
         self.sync_row(ui, label_w);
         // 들어 보기
@@ -238,55 +274,65 @@ impl App {
         if self.player.playing() { ui.ctx().request_repaint(); }
     }
 
-    /// [목소리] 탭의 "음성 싱크" 줄: −50 −10 [숫자 ms] +10 +50 [0]
+    /// [목소리] 탭의 "소리 위치" 줄: −0.1 −0.01 [숫자 초] +0.01 +0.1 / [원래대로] [0.5배속 반복 듣기]
     fn sync_row(&mut self, ui: &mut egui::Ui, label_w: f32) {
         let cur = self.audio_offset();
-        let mut ms = (cur * 1000.0).round();
+        let mut v = cur;
         let mut set: Option<f64> = None;
         let mut rects: Vec<(&'static str, egui::Rect)> = vec![];
+        let small = |ui: &mut egui::Ui, s: &str, tip: &str| ui.add(egui::Button::new(RichText::new(s).size(12.0).family(style::semi()).color(style::TEXT2)).fill(Color32::WHITE).stroke(Stroke::new(1.0, style::BORDER_STRONG)).corner_radius(CornerRadius::same(8)).min_size(egui::vec2(36.0, 26.0))).on_hover_text(tip);
         ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(egui::vec2(label_w, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| ui.label(RichText::new("음성 싱크").size(13.0).color(style::MUTED)));
+            ui.allocate_ui_with_layout(egui::vec2(label_w, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| ui.label(RichText::new("소리 위치").size(13.0).color(style::MUTED)));
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.spacing_mut().button_padding.x = 4.0;   // 좁은 왼쪽 칸에서도 한 줄에
-            let small = |ui: &mut egui::Ui, s: &str, tip: &str| ui.add(egui::Button::new(RichText::new(s).size(12.0).family(style::semi()).color(style::TEXT2)).fill(Color32::WHITE).stroke(Stroke::new(1.0, style::BORDER_STRONG)).corner_radius(CornerRadius::same(8)).min_size(egui::vec2(32.0, 26.0))).on_hover_text(tip);
-            for (k, s, dms) in [("-50", "−50", -50.0), ("-10", "−10", -10.0)] {
-                let r = small(ui, s, "소리를 앞당김 (ms)");
+            for (k, s, step) in [("-0.1", "−0.1", -0.1), ("-0.01", "−0.01", -0.01)] {
+                let r = small(ui, s, "소리를 앞당김 (초)");
                 rects.push((k, r.rect));
-                if r.clicked() { set = Some(ms + dms); }
+                if r.clicked() { set = Some(cur + step); }
             }
-            let max = sync::MAX * 1000.0;
-            let r = ui.add_sized(egui::vec2(66.0, 26.0), egui::DragValue::new(&mut ms).speed(1.0).range(-max..=max).fixed_decimals(0).suffix(" ms"))
-                .on_hover_text("끌거나 눌러서 숫자 넣기 (ms). + 는 소리를 늦춤, − 는 소리를 앞당김");
+            let r = ui.add_sized(egui::vec2(72.0, 26.0), egui::DragValue::new(&mut v).speed(0.005).range(-sync::MAX..=sync::MAX).fixed_decimals(2).suffix(" 초"))
+                .on_hover_text("끌거나 눌러서 숫자 넣기 (초, ±2). + 는 소리를 늦춤, − 는 소리를 앞당김");
             rects.push(("value", r.rect));
             if r.dragged() && r.changed() {
                 // 끄는 동안에는 값만 바꾸고, 놓을 때 미리보기·되돌리기
                 if !self.audio.sync_drag { self.push_undo(); self.audio.sync_drag = true; }
-                sync::set(&mut self.project.rest, ms / 1000.0);
-            } else if r.changed() { set = Some(ms); }
-            if r.drag_stopped() && self.audio.sync_drag { set = Some(ms); }
-            for (k, s, dms) in [("+10", "+10", 10.0), ("+50", "+50", 50.0)] {
-                let r = small(ui, s, "소리를 늦춤 (ms)");
+                sync::set(&mut self.project.rest, v);
+            } else if r.changed() { set = Some(v); }
+            if r.drag_stopped() && self.audio.sync_drag { set = Some(v); }
+            for (k, s, step) in [("+0.01", "+0.01", 0.01), ("+0.1", "+0.1", 0.1)] {
+                let r = small(ui, s, "소리를 늦춤 (초)");
                 rects.push((k, r.rect));
-                if r.clicked() { set = Some(ms + dms); }
+                if r.clicked() { set = Some(cur + step); }
             }
-            let r = ui.add_enabled(cur != 0.0, egui::Button::image_and_text(icons::img("rotate-ccw", 12.0, style::TEXT2), RichText::new("0").size(12.0).color(style::TEXT2)).fill(Color32::TRANSPARENT).corner_radius(CornerRadius::same(8)).min_size(egui::vec2(0.0, 26.0)))
-                .on_hover_text("음성 싱크를 0 으로 되돌리기");
+        });
+        let mut slow = false;
+        ui.horizontal(|ui| {
+            ui.add_space(label_w + ui.spacing().item_spacing.x);
+            let r = ui.add_enabled(cur != 0.0, egui::Button::image_and_text(icons::img("rotate-ccw", 12.0, style::TEXT2), RichText::new("원래대로").size(12.0).color(style::TEXT2)).fill(Color32::WHITE).stroke(Stroke::new(1.0, style::BORDER_STRONG)).corner_radius(CornerRadius::same(8)).min_size(egui::vec2(0.0, 26.0)))
+                .on_hover_text("소리 위치를 0 으로 되돌리기");
             rects.push(("reset", r.rect));
             if r.clicked() { set = Some(0.0); }
+            let on = self.audio.slow.is_some();
+            let r = ui.add_enabled(self.player.path.is_some(), egui::Button::image_and_text(icons::img(if on { "pause" } else { "play" }, 12.0, if on { Color32::WHITE } else { style::TEXT2 }), RichText::new(if on { "반복 듣기 끄기" } else { "0.5배속 반복 듣기" }).size(12.0).color(if on { Color32::WHITE } else { style::TEXT2 }))
+                .fill(if on { style::PRIMARY } else { Color32::WHITE }).stroke(Stroke::new(1.0, style::BORDER_STRONG)).corner_radius(CornerRadius::same(8)).min_size(egui::vec2(0.0, 26.0)))
+                .on_hover_text("지금 자리 앞뒤 4초를 느리게 되풀이해 들으며 입 모양과 맞춥니다");
+            rects.push(("slow", r.rect));
+            slow = r.clicked();
         });
         self.audio.sync_rects = rects;
         if let Some(v) = set {
             if self.audio.sync_drag {
                 // 끌기를 마침: 끄기 전은 이미 기록했다
                 self.audio.sync_drag = false;
-                sync::set(&mut self.project.rest, v / 1000.0);
+                sync::set(&mut self.project.rest, v);
                 self.push_undo(); self.unsaved = true;
-                let d = self.audio_offset(); self.player.set_audio_offset(d);
-            } else { self.change_sync(v / 1000.0); }
+                self.apply_sync();
+            } else { self.change_sync(v); }
         }
+        if slow { self.toggle_slow_loop(); }
         ui.horizontal(|ui| {
             ui.add_space(label_w + ui.spacing().item_spacing.x);
-            ui.add(egui::Label::new(RichText::new(format!("지금 {}  ·  + 는 소리를 늦춤, − 는 소리를 앞당김. 원본 소리가 화면보다 빠르면 +, 늦으면 −", sync::describe(self.audio_offset()))).size(11.5).color(style::MUTED)).wrap());
+            ui.add(egui::Label::new(RichText::new(format!("지금 {}  ·  입이 먼저 움직이고 소리가 늦으면 −, 소리가 먼저 들리면 +. 자막은 소리를 따라갑니다.", sync::describe(self.audio_offset()))).size(11.5).color(style::MUTED)).wrap());
         });
     }
 }

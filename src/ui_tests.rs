@@ -2317,27 +2317,27 @@ impl App {
                 let mut next = None;
                 let mut finish = false;
                 match s {
-                    0 if el > 3.0 => { self.design_tab = DesignTab::Voice; info["start"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset() }); next = Some(1); }
+                    0 if el > 3.0 => { self.design_tab = DesignTab::Voice; self.panes.tabs = 600.0; info["start"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset() }); next = Some(1); }
                     1 => {
-                        let r = rect(self, "+50");
-                        if let (Some(p), Some(m)) = (self.t_stable("sync+50", r), rect(self, "-10")) {
+                        let r = rect(self, "+0.1");
+                        if let (Some(p), Some(m)) = (self.t_stable("sync+0.1", r), rect(self, "-0.01")) {
                             self.t_click(p.center(), egui::Modifiers::NONE); self.t_click(p.center(), egui::Modifiers::NONE); self.t_click(m.center(), egui::Modifiers::NONE);
                             next = Some(2);
                         } else if el > 20.0 { info["err"] = json!("단추가 없음"); finish = true; }
                     }
                     2 if idle && el > 0.8 => {
-                        info["clicks"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset(), "unsaved": self.unsaved, "ok": (self.audio_offset() - 0.09).abs() < 1e-9 && (self.player.audio_offset() - 0.09).abs() < 1e-9 && self.unsaved });
+                        info["clicks"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset(), "unsaved": self.unsaved, "ok": (self.audio_offset() - 0.19).abs() < 1e-9 && (self.player.audio_offset() - 0.19).abs() < 1e-9 && self.unsaved });
                         self.undo(); next = Some(3);
                     }
-                    3 if el > 0.5 => { info["undo"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset(), "ok": (self.audio_offset() - 0.1).abs() < 1e-9 && (self.player.audio_offset() - 0.1).abs() < 1e-9 }); self.redo(); next = Some(4); }
+                    3 if el > 0.5 => { info["undo"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset(), "ok": (self.audio_offset() - 0.2).abs() < 1e-9 && (self.player.audio_offset() - 0.2).abs() < 1e-9 }); self.redo(); next = Some(4); }
                     4 if el > 0.5 => {
-                        info["redo"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset(), "ok": (self.audio_offset() - 0.09).abs() < 1e-9 && (self.player.audio_offset() - 0.09).abs() < 1e-9 });
+                        info["redo"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset(), "ok": (self.audio_offset() - 0.19).abs() < 1e-9 && (self.player.audio_offset() - 0.19).abs() < 1e-9 });
                         self.player.seek(0.0); self.player.play(); next = Some(5);
                     }
                     5 if el > 1.5 => {
-                        info["playing"] = json!({ "running": self.player.running_offset(), "ok": self.player.running_offset().is_some_and(|x| (x - 0.09).abs() < 1e-9) });
-                        // 재생 중에 0 으로 되돌리고 −50 을 여섯 번 → −300ms
-                        if let (Some(z), Some(m)) = (rect(self, "reset"), rect(self, "-50")) { self.t_click(z.center(), egui::Modifiers::NONE); for _ in 0..6 { self.t_click(m.center(), egui::Modifiers::NONE); } }
+                        info["playing"] = json!({ "running": self.player.running_offset(), "ok": self.player.running_offset().is_some_and(|x| (x - 0.19).abs() < 1e-9) });
+                        // 재생 중에 0 으로 되돌리고 −0.1 을 세 번 → −0.3초
+                        if let (Some(z), Some(m)) = (rect(self, "reset"), rect(self, "-0.1")) { self.t_click(z.center(), egui::Modifiers::NONE); for _ in 0..3 { self.t_click(m.center(), egui::Modifiers::NONE); } }
                         next = Some(6);
                     }
                     6 if idle && el > 1.0 => {
@@ -2360,18 +2360,34 @@ impl App {
                     }
                     8 if el > 1.0 => {
                         // 숫자 칸에 직접 넣기: 눌러서 고치기 → 전체 선택 → 120 → Enter
-                        if let Some(v) = rect(self, "value") { self.t_click(v.center(), egui::Modifiers::NONE); self.t_key(egui::Key::A, egui::Modifiers::COMMAND); self.t_text("120"); self.t_key(egui::Key::Enter, egui::Modifiers::NONE); }
+                        if let Some(v) = rect(self, "value") { self.t_click(v.center(), egui::Modifiers::NONE); self.t_key(egui::Key::A, egui::Modifiers::COMMAND); self.t_text("0.12"); self.t_key(egui::Key::Enter, egui::Modifiers::NONE); }
                         next = Some(9);
                     }
                     9 if idle && el > 1.0 => {
                         info["typed"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset(), "unsaved": self.unsaved, "ok": (self.audio_offset() - 0.12).abs() < 1e-9 && (self.player.audio_offset() - 0.12).abs() < 1e-9 && self.unsaved });
+                        // 0.5배속 반복 듣기
+                        if let Some(r) = rect(self, "slow") { self.t_click(r.center(), egui::Modifiers::NONE); }
+                        next = Some(10);
+                    }
+                    10 if idle && el > 2.0 => {
+                        info["slowOn"] = json!({ "speed": self.player.speed(), "playing": self.player.playing(), "loop": self.audio.slow, "outT": self.player.out_t, "ok": self.player.speed() == 0.5 && self.player.playing() && self.audio.slow.is_some_and(|(a, b)| self.player.out_t >= a - 0.05 && self.player.out_t <= b + 0.05) });
                         shot(ctx, std::env::var("SS_SHOT3").ok().map(PathBuf::from), false);
+                        next = Some(11);
+                    }
+                    // 4초 구간을 0.5배속이면 8초: 9초 뒤에도 되풀이 중이어야
+                    11 if el > 9.0 => {
+                        info["slowLoop"] = json!({ "playing": self.player.playing(), "outT": self.player.out_t, "ok": self.player.playing() && self.audio.slow.is_some_and(|(a, b)| self.player.out_t >= a - 0.05 && self.player.out_t <= b + 0.05) });
+                        if let Some(r) = rect(self, "slow") { self.t_click(r.center(), egui::Modifiers::NONE); }
+                        next = Some(12);
+                    }
+                    12 if idle && el > 0.8 => {
+                        info["slowOff"] = json!({ "speed": self.player.speed(), "playing": self.player.playing(), "ok": self.player.speed() == 1.0 && !self.player.playing() && self.audio.slow.is_none() });
                         finish = true;
                     }
                     _ => {}
                 }
                 if finish || el > 120.0 {
-                    let all = ["clicks", "undo", "redo", "playing", "whilePlaying", "saved", "reopen", "typed"].iter().all(|k| info[*k]["ok"] == true);
+                    let all = ["clicks", "undo", "redo", "playing", "whilePlaying", "saved", "reopen", "typed", "slowOn", "slowLoop", "slowOff"].iter().all(|k| info[*k]["ok"] == true);
                     info["pass"] = json!(all);
                     info["stepAtEnd"] = json!(s);
                     if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&info).unwrap()); }

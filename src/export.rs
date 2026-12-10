@@ -53,7 +53,8 @@ pub struct Request {
     /// run() 이 채운다: 받아 둔 음악 파일과 배치 (렌더러가 아무 파일이나 넣지 못하게 id 로만 받는다)
     pub bgm_file: Option<PathBuf>,
     pub bgm_plan: Option<crate::bgm::Plan>,
-    /// 음성 싱크 오프셋 (초, + 는 소리를 늦춤, 프로젝트 audioOffset). 0 이면 인자가 Electron 과 똑같다
+    /// 음성 싱크 오프셋 (초, + 는 소리를 늦춤, 프로젝트 audioOffset). 0 이면 인자가 Electron 과 똑같다.
+    /// segs·lines 는 소리 기준 시각이고, 화면을 원본 + 오프셋에서 가져온다 (sync)
     pub audio_offset: f64,
 }
 
@@ -133,6 +134,15 @@ impl FrameGrid {
         let k1 = ((((end - self.t0) * self.fps) + TOL).floor() as i64).max(k0 + 1);
         (k0, k1)
     }
+    /// 소리 구간 [start, end] 에 맞출 화면 프레임 번호 (d: 음성 싱크 초). d 가 있으면 번호가 0 보다 작을 수 있다 (첫 장면 붙들기)
+    pub fn frames_of(&self, start: f64, end: f64, d: f64) -> (i64, i64) {
+        if d == 0.0 { return self.inner(start, end); }
+        const TOL: f64 = 1e-4;
+        // 소리 시각이 0 보다 앞으로 가지 않게
+        let k0 = (((start.max(0.0) + d - self.t0) * self.fps) - TOL).ceil() as i64;
+        let k1 = ((((end + d - self.t0) * self.fps) + TOL).floor() as i64).max(k0 + 1);
+        (k0, k1)
+    }
 }
 /// 원본 영상의 프레임 자리 (고정 프레임률일 때만). 미리보기(App::recompute)와 내보내기(run)가 같은 것을 쓴다
 pub fn grid_of(p: &crate::media::Probe) -> Option<FrameGrid> {
@@ -145,10 +155,13 @@ pub fn grid_of(p: &crate::media::Probe) -> Option<FrameGrid> {
 /// 경계를 프레임에 맞추면 영상·소리 조각 길이가 같아진다. 경계는 구간 안쪽으로만 (한 프레임 안에서) 움직인다:
 /// 가장 가까운 프레임으로 맞추면 반 프레임까지 편집한 경계 밖(지운 말 소리)으로 나갔다.
 /// 미리보기도 이 구간을 쓴다 (App::recompute). 이미 맞춘 구간을 다시 맞춰도 그대로다
-pub fn frame_align(segs: &[edl::Segment], lines: &[edl::Line], g: FrameGrid) -> (Vec<edl::Segment>, Vec<edl::Line>) {
+pub fn frame_align(segs: &[edl::Segment], lines: &[edl::Line], g: FrameGrid) -> (Vec<edl::Segment>, Vec<edl::Line>) { frame_align_offset(segs, lines, g, 0.0) }
+
+/// 음성 싱크(d 초)가 있을 때: segs 는 소리 시각이고 화면은 +d 자리라, 화면 시각(+d)이 프레임 경계가 되게 맞춘다
+pub fn frame_align_offset(segs: &[edl::Segment], lines: &[edl::Line], g: FrameGrid, d: f64) -> (Vec<edl::Segment>, Vec<edl::Line>) {
     let mut out: Vec<edl::Segment> = segs.iter().map(|sg| {
-        let (k0, k1) = g.inner(sg.start, sg.end);
-        edl::Segment { start: g.time(k0).max(0.0), end: g.time(k1), ..sg.clone() }
+        let (k0, k1) = g.frames_of(sg.start, sg.end, d);
+        edl::Segment { start: (g.time(k0) - d).max(0.0), end: g.time(k1) - d, ..sg.clone() }
     }).collect();
     out.retain(|sg| sg.end > sg.start);
     // 줄 시각: 예전 출력 시각 → (구간, 원본 시각) → 새 출력 시각
@@ -206,7 +219,9 @@ pub fn build_args_grid(r: &Request, temp: &Path, line_images: &[Vec<LineImage>],
 
     let loop_t = fx(end_t - start_t, 3);
     let p = |n: &str| temp.join(n).to_string_lossy().to_string();
-    let mut args: Vec<String> = vec!["-y".into(), "-ss".into(), fx(start_t, 3), "-to".into(), fx(end_t, 3), "-i".into(), r.source.to_string_lossy().into()];
+    let d = crate::sync::clamp(r.audio_offset);
+    let (v_start, v_end) = ((start_t + d).max(0.0), (end_t + d).max((start_t + d).max(0.0) + 1.0));
+    let mut args: Vec<String> = vec!["-y".into(), "-ss".into(), fx(v_start, 3), "-to".into(), fx(v_end, 3), "-i".into(), r.source.to_string_lossy().into()];
     for n in ["top.png", "footer.png"] { args.extend(["-loop".into(), "1".into(), "-t".into(), loop_t.clone(), "-i".into(), p(n)]); }
     args.extend(["-f".into(), "concat".into(), "-safe".into(), "0".into(), "-i".into(), p("lines.txt")]);
     let layers = theme::export_layers(t);
@@ -215,39 +230,51 @@ pub fn build_args_grid(r: &Request, temp: &Path, line_images: &[Vec<LineImage>],
     let bg_in = if layers.bg_image { add_image(&mut args, "bg.png") } else { -1 };
     let under_in = if layers.under { add_image(&mut args, "under.png") } else { -1 };
     let mask_in = if layers.mask { add_image(&mut args, "mask.png") } else { -1 };
-    // 음성 싱크: 소리는 같은 원본을 따로 한 번 더 열어 오프셋만큼 옮긴 자리에서 가져온다 (영상·자막 시각은 그대로)
-    let d = crate::sync::clamp(r.audio_offset);
-    let audio = audio_input(segs, start_t, end_t, d);
-    let audio_in = if let Some((ta, tb)) = audio {
-        args.extend(["-ss".into(), fx(ta, 3), "-to".into(), fx(tb, 3), "-i".into(), r.source.to_string_lossy().into()]);
+    // 음성 싱크: 영상 입력(0번)은 화면 자리(+d)에서 열고, 소리는 같은 원본을 한 번 더 열어 제자리에서 가져온다
+    let audio_in = if d != 0.0 {
+        args.extend(["-ss".into(), fx(start_t, 3), "-to".into(), fx(end_t, 3), "-i".into(), r.source.to_string_lossy().into()]);
         next += 1; next - 1
-    } else { -1 };
+    } else { 0 };
 
     let mut fg = String::new();
+    // 입력의 -ss 와 같은 ms 반올림 값
+    let ss: f64 = fx(start_t, 3).parse().unwrap_or(start_t);
+    let vss: f64 = fx(v_start, 3).parse().unwrap_or(v_start);
     for (i, seg) in segs.iter().enumerate() {
         let (s0, e0) = (fx((seg.start - start_t).max(0.0), 3), fx((seg.end - start_t).max(0.0), 3));
         let fade = (fade_ms / 1000.0).min((seg.end - seg.start) / 2.0);
         let f = fx(fade, 3);
         let fo = fx(seg.end - seg.start - fade, 3);
+        let fades = format!("afade=t=in:d={f},afade=t=out:st={fo}:d={f}");
         match grid {
             // 프레임 번호로: -ss 뒤 첫 프레임(ss 이상인 첫 프레임)이 0번. 소리는 같은 프레임 시각을 µs 단위로 (조각 길이가 영상과 같다)
             Some(g) => {
-                let ss: f64 = fx(start_t, 3).parse().unwrap_or(start_t);
-                let first = ((ss - g.t0) * g.fps - 1e-6).ceil() as i64;
-                let (k0, k1) = g.inner(seg.start, seg.end);
-                let (a, b) = ((g.time(k0) - ss).max(0.0), g.time(k1) - ss);
-                fg += &format!("[0:v]trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS[v{i}]; ", (k0 - first).max(0), (k1 - first).max(1));
-                match audio {
-                    None => fg += &format!("[0:a]atrim=start={}:end={},asetpts=PTS-STARTPTS,afade=t=in:d={f},afade=t=out:st={fo}:d={f}[a{i}]; ", fx(a, 6), fx(b, 6)),
-                    Some((ta, _)) => fg += &format!("{},apad,atrim=end={},afade=t=in:d={f},afade=t=out:st={fo}:d={f}[a{i}]; ", audio_piece(audio_in, seg.start, seg.end, start_t, ta, d), fx(b - a, 6)),
+                let first = ((vss - g.t0) * g.fps - 1e-6).ceil() as i64;
+                let (k0, k1) = g.frames_of(seg.start, seg.end, d);
+                if d == 0.0 {
+                    let (a, b) = ((g.time(k0) - ss).max(0.0), g.time(k1) - ss);
+                    fg += &format!("[0:v]trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS[v{i}]; ", (k0 - first).max(0), (k1 - first).max(1));
+                    fg += &format!("[0:a]atrim=start={}:end={},asetpts=PTS-STARTPTS,{fades}[a{i}]; ", fx(a, 6), fx(b, 6));
+                } else {
+                    let n = (k1 - k0).max(1);
+                    // 원본에 없는 앞쪽 장면 수 (첫 장면을 붙든다), 끝이 모자라면 마지막 장면을 붙든다
+                    let pad = (first - k0).clamp(0, n);
+                    let head = if pad > 0 { format!("tpad=start={pad}:start_mode=clone,") } else { String::new() };
+                    fg += &format!("[0:v]trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS,{head}tpad=stop={n}:stop_mode=clone,trim=end_frame={n},setpts=PTS-STARTPTS[v{i}]; ", (k0 - first).max(0), (k1 - first).max(1));
+                    let a = (g.time(k0) - d - ss).max(0.0);
+                    fg += &format!("[{audio_in}:a]atrim=start={}:end={},asetpts=PTS-STARTPTS,apad,atrim=end={},{fades}[a{i}]; ", fx(a, 6), fx(a + n as f64 / g.fps, 6), fx(n as f64 / g.fps, 6));
                 }
             }
             None => {
-                fg += &format!("[0:v]trim=start={s0}:end={e0},setpts=PTS-STARTPTS[v{i}]; ");
-                match audio {
-                    None => fg += &format!("[0:a]atrim=start={s0}:end={e0},asetpts=PTS-STARTPTS,afade=t=in:d={f},afade=t=out:st={fo}:d={f}[a{i}]; "),
-                    Some((ta, _)) => fg += &format!("{},afade=t=in:d={f},afade=t=out:st={fo}:d={f}[a{i}]; ", audio_piece(audio_in, seg.start, seg.end, start_t, ta, d)),
+                if d == 0.0 {
+                    fg += &format!("[0:v]trim=start={s0}:end={e0},setpts=PTS-STARTPTS[v{i}]; ");
+                } else {
+                    let w = crate::sync::video_window(seg.start, seg.end, d);
+                    let len = fx(seg.end - seg.start, 3);
+                    let head = if w.lead >= 0.0005 { format!("tpad=start_duration={}:start_mode=clone,", fx(w.lead, 3)) } else { String::new() };
+                    fg += &format!("[0:v]trim=start={}:end={},setpts=PTS-STARTPTS,{head}tpad=stop_duration={len}:stop_mode=clone,trim=end={len},setpts=PTS-STARTPTS[v{i}]; ", fx((w.src_start - vss).max(0.0), 3), fx((w.src_end - vss).max(0.001), 3));
                 }
+                fg += &format!("[{audio_in}:a]atrim=start={s0}:end={e0},asetpts=PTS-STARTPTS,{fades}[a{i}]; ");
             }
         }
     }
@@ -298,34 +325,6 @@ pub fn build_args_grid(r: &Request, temp: &Path, line_images: &[Vec<LineImage>],
     args.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-r", "30", "-movflags", "+faststart", "-progress", "pipe:1"].iter().map(|x| x.to_string()));
     args.push(r.out.to_string_lossy().into());
     Ok((args, fg))
-}
-
-/// 음성 싱크용 소리 입력의 원본 범위 (-ss, -to). 오프셋이 0 이면 None (영상 입력의 소리를 그대로)
-pub fn audio_input(segs: &[Segment], start_t: f64, end_t: f64, d: f64) -> Option<(f64, f64)> {
-    if d == 0.0 { return None; }
-    let ta = ((start_t - d).max(0.0) * 1000.0).round() / 1000.0;
-    let longest = segs.iter().map(|s| s.end - s.start).fold(0.0, f64::max);
-    // 구간 전체가 0초 앞에 떨어져도(무음 구간) 자를 소리가 있도록 끝은 넉넉히
-    let tb = (end_t - d).max(ta + longest + 1.0);
-    Some((ta, tb))
-}
-
-/// 음성 싱크 구간 하나의 소리 필터 (afade 앞까지): 원본 [a−d, b−d) 를 자르고, 0초 앞은 앞 무음(adelay),
-/// 모자라면 뒤 무음(apad) → 영상 구간과 같은 길이(atrim end)
-pub fn audio_piece(input: i32, a: f64, b: f64, start_t: f64, ta: f64, d: f64) -> String {
-    // 영상 trim 과 같은 ms 반올림 길이
-    let r3 = |x: f64| (x * 1000.0).round() / 1000.0;
-    let len = (r3((b - start_t).max(0.0)) - r3((a - start_t).max(0.0))).max(0.0);
-    let w = crate::sync::window(a, b, d);
-    let mut f = if w.dur() > 0.0005 {
-        format!("[{input}:a]atrim=start={}:end={},asetpts=PTS-STARTPTS", fx((w.src_start - ta).max(0.0), 3), fx((w.src_end - ta).max(0.0), 3))
-    } else {
-        // 구간 전체가 원본 소리 밖: 아무 소리나 자르고 끄기 (길이·형식만 맞춤)
-        format!("[{input}:a]atrim=start=0:end={},asetpts=PTS-STARTPTS,volume=0", fx(len.max(0.001), 3))
-    };
-    if w.lead >= 0.0005 && w.dur() > 0.0005 { f += &format!(",adelay=delays={}:all=1", fx(w.lead * 1000.0, 3)); }
-    f += &format!(",apad,atrim=end={}", fx(len, 3));
-    f
 }
 
 /// JS 숫자 → 문자열 (정수는 소수점 없이)
@@ -431,7 +430,7 @@ pub fn run(mut r: Request, progress: Arc<Mutex<Progress>>) -> Result<Done, Strin
     if r.segs.is_empty() { return Err("남은 영상 구간이 없습니다. 지운 단어를 먼저 되살려 주세요.".into()); }
     // 구간을 원본 프레임 경계에 맞춘다 (고정 프레임률일 때만): 영상·소리 조각 길이를 같게 해 컷마다 소리가 밀리지 않게
     let grid = crate::media::probe(&r.source).ok().as_ref().and_then(grid_of);
-    if let Some(g) = grid { let (s2, l2) = frame_align(&r.segs, &r.lines, g); r.segs = s2; r.lines = l2; }
+    if let Some(g) = grid { let (s2, l2) = frame_align_offset(&r.segs, &r.lines, g, crate::sync::clamp(r.audio_offset)); r.segs = s2; r.lines = l2; }
     // 고른 곳에 쓸 수 있는지 먼저 본다 (몇 분 걸려 만든 뒤에 실패하지 않게): 영상·SRT 자리 모두
     crate::savefile::check(&r.out)?;
     crate::savefile::check(&srt_path_of(&r.out))?;

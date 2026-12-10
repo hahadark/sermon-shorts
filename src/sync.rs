@@ -1,14 +1,15 @@
-//! 음성 싱크 오프셋: 원본의 소리가 화면보다 빠르거나 늦을 때 소리를 앞당기거나 늦춘다.
+//! 영상·소리 싱크 수동 조정 ("소리 위치"): 원본의 소리가 화면보다 빠르거나 늦을 때 소리를 늦추거나 앞당긴다.
 //! 값은 프로젝트마다 `"audioOffset": 초` (+ 는 소리를 늦춤, − 는 소리를 앞당김). 기본 0.
-//! 화면(영상)과 자막 시각은 그대로 두고 소리만 옮긴다: 출력 구간 [a, b) 에는 원본 소리 [a − d, b − d) 를 쓴다.
-//! 원본 0초보다 앞은 무음(lead), 원본 끝보다 뒤도 무음으로 채워 구간 길이는 영상 기준으로 유지한다.
-//! 미리보기(player)와 내보내기(export)가 같은 계산(window)을 쓴다.
+//! 자막·컷 시각은 **소리 기준**(음성 인식이 소리를 듣고 만든 시각)이라 소리와 함께 움직인다:
+//! 남긴 구간 [a, b) 는 소리 [a, b) 와 자막을 그대로 쓰고, 화면만 원본 [a + d, b + d) 에서 가져온다.
+//! (화면에서 보면 소리가 d 초 늦어진 것과 같다.) 원본 0초보다 앞·끝보다 뒤의 화면은 첫·마지막 장면을 붙들어 채운다.
+//! 미리보기(player)와 내보내기(export)가 같은 계산(video_window)을 쓴다.
 use serde_json::{Map, Value};
 
 /// 프로젝트 파일 항목 이름
 pub const KEY: &str = "audioOffset";
 /// 조절 범위 (초)
-pub const MAX: f64 = 5.0;
+pub const MAX: f64 = 2.0;
 
 /// ms 단위로 반올림하고 범위 안으로
 pub fn clamp(x: f64) -> f64 {
@@ -26,23 +27,26 @@ pub fn set(rest: &mut Map<String, Value>, d: f64) {
     if d == 0.0 { rest.remove(KEY); } else { rest.insert(KEY.into(), serde_json::json!(d)); }
 }
 
-/// 구간 하나에 쓸 소리: 앞에 lead 초 무음 뒤 원본 [src_start, src_end)
+/// 구간 하나에 쓸 화면: 앞에 lead 초 동안 첫 장면을 붙들고, 그 뒤 원본 [src_start, src_end)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Window { pub lead: f64, pub src_start: f64, pub src_end: f64 }
 impl Window {
     pub fn dur(&self) -> f64 { (self.src_end - self.src_start).max(0.0) }
 }
 
-/// 원본 영상 구간 [a, b) 에 맞출 소리 (d: 오프셋 초, + 는 늦춤)
-pub fn window(a: f64, b: f64, d: f64) -> Window {
-    let (s, e) = (a - d, b - d);
+/// 소리 구간 [a, b) 에 맞출 화면 (d: 오프셋 초, + 는 소리를 늦춤)
+pub fn video_window(a: f64, b: f64, d: f64) -> Window {
+    let (s, e) = (a + d, b + d);
     let s0 = s.max(0.0);
     let lead = (s0 - s).clamp(0.0, (b - a).max(0.0));
     Window { lead, src_start: s0, src_end: e.max(s0) }
 }
 
-/// 사람이 읽는 값 ("+120 ms", "0 ms")
+/// 사람이 읽는 값 ("+0.12초", "0초")
 pub fn describe(d: f64) -> String {
-    let ms = (d * 1000.0).round() as i64;
-    if ms > 0 { format!("+{ms} ms") } else { format!("{ms} ms") }
+    let d = clamp(d);
+    if d == 0.0 { return "0초".into(); }
+    let mut t = format!("{:.3}", d.abs());
+    if t.ends_with('0') { t.pop(); }
+    format!("{}{t}초", if d > 0.0 { "+" } else { "-" })
 }

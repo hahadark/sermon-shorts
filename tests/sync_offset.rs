@@ -1,164 +1,166 @@
-//! 음성 싱크 오프셋: 구간 계산, 프로젝트 저장, 내보내기 ffmpeg 인자, 미리보기 소리 길(실제 디코딩·교차상관)
-use serde_json::json;
-use sermon_shorts::{edl, export, player, project::Project, sync, theme};
+//! 소리 위치(음성 싱크) 조정: 구간 계산, 프로젝트 저장, 그리고 **실제로 내보낸 MP4·미리보기에서 화면과 소리가 그만큼 어긋나는지** 잰다.
+//! 시험 원본은 ffmpeg 로 만든다: 3.0초와 6.0초에 화면이 하얗게 번쩍이고 같은 순간에 삑 소리가 난다.
+//! 소리를 d 초 늦추면 (번쩍임 시각 − 삑 시각) = −d 가 되어야 한다. 삑(소리)과 자막은 제자리, 화면이 움직인다.
+use sermon_shorts::{edl, export, media, player, project::Project, sync, theme};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 fn close(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 }
+fn have_ffmpeg() -> bool { media::command("ffmpeg").arg("-version").output().is_ok_and(|o| o.status.success()) }
 
 #[test]
 fn window_math() {
-    // 늦춤(+): 원본 소리를 앞에서 가져온다
-    let w = sync::window(10.0, 12.0, 0.3);
-    assert!(close(w.lead, 0.0) && close(w.src_start, 9.7) && close(w.src_end, 11.7), "{w:?}");
-    // 앞당김(−): 원본 소리를 뒤에서 가져온다
-    let w = sync::window(10.0, 12.0, -0.3);
+    // 늦춤(+): 화면을 뒤에서 가져온다
+    let w = sync::video_window(10.0, 12.0, 0.3);
     assert!(close(w.lead, 0.0) && close(w.src_start, 10.3) && close(w.src_end, 12.3), "{w:?}");
-    // 0초 근처에서 늦추면 앞부분 무음
-    let w = sync::window(0.1, 1.0, 0.3);
+    // 앞당김(−): 화면을 앞에서 가져온다
+    let w = sync::video_window(10.0, 12.0, -0.3);
+    assert!(close(w.lead, 0.0) && close(w.src_start, 9.7) && close(w.src_end, 11.7), "{w:?}");
+    // 원본 0초 앞의 화면은 첫 장면을 붙든다
+    let w = sync::video_window(0.1, 1.0, -0.3);
     assert!(close(w.lead, 0.2) && close(w.src_start, 0.0) && close(w.src_end, 0.7), "{w:?}");
-    assert!(close(w.lead + w.dur(), 0.9));
-    // 구간 전체가 0초 앞: 전부 무음
-    let w = sync::window(0.0, 0.2, 0.5);
-    assert!(close(w.lead, 0.2) && close(w.dur(), 0.0), "{w:?}");
-    // 0 이면 그대로
-    assert_eq!(sync::window(3.0, 4.0, 0.0), sync::Window { lead: 0.0, src_start: 3.0, src_end: 4.0 });
+    assert_eq!(sync::video_window(3.0, 4.0, 0.0), sync::Window { lead: 0.0, src_start: 3.0, src_end: 4.0 });
 }
 
 #[test]
 fn clamp_and_project_roundtrip() {
     assert_eq!(sync::clamp(0.12345), 0.123);
-    assert_eq!(sync::clamp(-99.0), -sync::MAX);
+    assert_eq!(sync::clamp(-99.0), -2.0);
+    assert_eq!(sync::clamp(99.0), 2.0);
     assert_eq!(sync::clamp(f64::NAN), 0.0);
-    assert_eq!(sync::describe(0.3), "+300 ms");
-    assert_eq!(sync::describe(-0.05), "-50 ms");
-    let mut p = Project::load(std::path::Path::new("tests/fixtures/electron_project.sshorts")).unwrap();
+    assert_eq!(sync::describe(0.3), "+0.30초");
+    assert_eq!(sync::describe(-0.05), "-0.05초");
+    assert_eq!(sync::describe(0.0), "0초");
+    let mut p = Project::from_json(json!({ "source": { "path": "a.mp4" }, "words": [] })).unwrap();
     assert_eq!(sync::of(&p.rest), 0.0, "기본 0");
-    assert!(p.to_json().get(sync::KEY).is_none(), "0 이면 파일에 쓰지 않음 (Electron 파일과 같음)");
     sync::set(&mut p.rest, -0.25);
     let v = p.to_json();
     assert_eq!(v[sync::KEY], json!(-0.25));
-    let p2 = Project::from_json(v).unwrap();
-    assert_eq!(sync::of(&p2.rest), -0.25, "다시 읽어도 값 유지");
+    assert_eq!(sync::of(&Project::from_json(v).unwrap().rest), -0.25, "다시 읽어도 값 유지");
     sync::set(&mut p.rest, 0.0);
-    assert!(p.to_json().get(sync::KEY).is_none());
+    assert!(p.to_json().get(sync::KEY).is_none(), "0 이면 파일에 쓰지 않음");
 }
 
-#[test]
-fn preview_audio_plan() {
-    let spans = player::timeline(&[(0.1, 1.0), (5.0, 6.5)]);
-    let plan = player::audio_plan(&spans, 0.3);
-    let r = player::RATE as usize;
-    // 첫 구간: 앞 0.2초 무음, 원본 0..0.7
-    assert_eq!(plan[0].0, r / 5);
-    assert_eq!(plan[0].2, (0.9 * r as f64).round() as usize);
-    let p0 = plan[0].1.unwrap();
-    assert!(close(p0.src_start, 0.0) && close(p0.src_end, 0.7));
-    // 둘째 구간: 원본 4.7..6.2
-    let p1 = plan[1].1.unwrap();
-    assert_eq!(plan[1].0, 0);
-    assert!(close(p1.src_start, 4.7) && close(p1.src_end, 6.2));
-    // 앞당김
-    let plan = player::audio_plan(&spans, -0.3);
-    assert!(close(plan[1].1.unwrap().src_start, 5.3) && close(plan[1].1.unwrap().src_end, 6.8));
-    // 0 이면 원래 구간 그대로
-    let plan = player::audio_plan(&spans, 0.0);
-    for (p, s) in plan.iter().zip(&spans) { assert_eq!(p.0, 0); assert_eq!(p.1.unwrap().src_start, s.src_start); assert_eq!(p.1.unwrap().src_end, s.src_end); }
+/// 12초: 검은 화면, 3.0·6.0초부터 0.2초 동안 흰 화면 + 1kHz 삑
+fn flash_source() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ss_sync_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("flash.mp4");
+    static MAKE: Mutex<()> = Mutex::new(());
+    let _g = MAKE.lock().unwrap_or_else(|e| e.into_inner());
+    if path.exists() { return path; }
+    let o = media::command("ffmpeg").args(["-v", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30:d=12,drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='between(t,2.999,3.199)+between(t,5.999,6.199)'",
+        "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*1000*t)*(gte(t\\,3)*lt(t\\,3.2)+gte(t\\,6)*lt(t\\,6.2)):s=48000:d=12",
+        "-c:v", "libx264", "-preset", "ultrafast", "-g", "15", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest"]).arg(dir.join("flash.tmp.mp4")).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    std::fs::rename(dir.join("flash.tmp.mp4"), &path).unwrap();
+    path
 }
 
-fn request(audio_offset: f64, bgm: bool) -> (export::Request, std::path::PathBuf) {
-    let pr = Project::load(std::path::Path::new("tests/fixtures/electron_project.sshorts")).unwrap();
-    let segs = edl::build_segments(&pr.words, &pr.settings, &pr.overrides, Some(156.0), pr.order.as_deref());
-    let lines = edl::build_lines(&pr.words, &segs, &pr.settings);
-    let temp = std::env::temp_dir().join("ss_sync_offset_args");
-    std::fs::create_dir_all(&temp).unwrap();
-    let th = theme::list_themes().into_iter().next().unwrap().json;
-    let out_dur = edl::segments_duration(&segs);
-    let b = json!({ "id": "moonstone", "duration": 255.14, "trackStart": 30, "trackEnd": 75.5, "align": "end", "fadeIn": 0, "fadeOut": 3.5, "volume": 0.35 });
+/// 소리에서 삑이 시작하는 시각들 (모노, rate)
+fn beep_onsets(x: &[f32], rate: f64) -> Vec<f64> {
+    let mut out = vec![];
+    let mut i = 0;
+    while i < x.len() {
+        if x[i].abs() > 0.12 { out.push(i as f64 / rate); i += (0.5 * rate) as usize; } else { i += 1; }
+    }
+    out
+}
+/// 밝은 화면이 시작하는 시각들 (프레임 밝기 목록, fps)
+fn flash_onsets(lum: &[f64], fps: f64) -> Vec<f64> {
+    (0..lum.len()).filter(|&i| lum[i] > 128.0 && (i == 0 || lum[i - 1] <= 128.0)).map(|i| i as f64 / fps).collect()
+}
+
+fn export_clip(ranges: &[(f64, f64)], d: f64, name: &str) -> (PathBuf, Vec<edl::Segment>) {
+    let src = flash_source();
+    let probe = media::probe(&src).unwrap();
+    let raw: Vec<edl::Segment> = ranges.iter().map(|&(a, b)| edl::Segment { id: String::new(), first_word_id: 0, last_word_id: 0, start: a, end: b, piece: None }).collect();
+    let segs = export::frame_align_offset(&raw, &[], export::grid_of(&probe).unwrap(), d).0;
+    let th = theme::normalize(Some(&serde_json::from_str::<Value>(include_str!("../assets/themes/basic-blank.json")).unwrap()));
+    let out = src.with_file_name(format!("{name}.mp4"));
     let req = export::Request {
-        source: "F:/aside/sermon-shorts-app/cache/yt/uSE5pZB3gtQ/part_4955_5100.mp4".into(), out: temp.join("out.mp4"), words: pr.words.clone(), segs, lines,
-        theme: theme::normalize(Some(&th)), crop: export::Crop::default(), fade_ms: pr.settings.fade_ms,
+        source: src.clone(), out: out.clone(), words: vec![], segs: segs.clone(), lines: vec![], theme: th, crop: export::Crop::default(), fade_ms: 10.0,
         meta: export::Meta { title: String::new(), verse: String::new(), speaker: String::new(), church: String::new() },
-        encoder: export::Encoder::X264, voice: None,
-        bgm_plan: if bgm { sermon_shorts::bgm::plan(&b, out_dur) } else { None }, bgm_file: bgm.then(|| temp.join("bgm.mp3")), bgm: bgm.then_some(b),
-        audio_offset,
+        encoder: export::Encoder::X264, voice: None, bgm: None, bgm_file: None, bgm_plan: None, audio_offset: d,
     };
-    (req, temp)
+    export::run(req, Arc::new(Mutex::new(Default::default()))).expect("내보내기");
+    (out, segs)
 }
 
-fn count_inputs(args: &[String]) -> usize { args.iter().filter(|a| *a == "-i").count() }
+/// 내보낸 MP4: (번쩍임 시각들, 삑 시각들, 영상 길이, 소리 길이)
+fn measure_mp4(p: &Path) -> (Vec<f64>, Vec<f64>, f64, f64) {
+    // 영상 상자(가운데)의 밝기: 화면 한가운데를 잘라 1×1 로
+    let v = media::command("ffmpeg").args(["-v", "error", "-i"]).arg(p).args(["-an", "-vf", "crop=200:100:(iw-200)/2:(ih-100)/2,scale=1:1:flags=area,format=gray", "-f", "rawvideo", "-"]).output().unwrap();
+    let lum: Vec<f64> = v.stdout.iter().map(|&b| b as f64).collect();
+    let a = media::command("ffmpeg").args(["-v", "error", "-i"]).arg(p).args(["-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap();
+    let au: Vec<f32> = a.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    (flash_onsets(&lum, 30.0), beep_onsets(&au, 48000.0), lum.len() as f64 / 30.0, au.len() as f64 / 48000.0)
+}
 
 #[test]
-fn export_args_with_offset() {
-    let (r0, temp) = request(0.0, true);
-    let (a0, f0) = export::build_args(&r0, &temp, &[], r0.encoder).unwrap();
-    assert!(f0.contains("[0:a]atrim="), "0 이면 영상 입력의 소리 그대로");
-    for d in [0.3, -0.3] {
-        let (r, _) = request(d, true);
-        let (a, fg) = export::build_args(&r, &temp, &[], r.encoder).unwrap();
-        // 소리 입력이 하나 늘고, 배경음악 입력 번호도 하나 뒤로
-        assert_eq!(count_inputs(&a), count_inputs(&a0) + 1, "입력 하나 더 ({d})");
-        assert!(!fg.contains("[0:a]"), "영상 입력의 소리는 쓰지 않음 ({d})");
-        let segs = &r.segs;
-        let start_t = (segs.iter().map(|s| s.start).fold(f64::MAX, f64::min) - 1.0).max(0.0);
-        let end_t = segs.iter().map(|s| s.end).fold(f64::MIN, f64::max) + 1.0;
-        let (ta, tb) = export::audio_input(segs, start_t, end_t, d).unwrap();
-        assert!(close(ta, ((start_t - d).max(0.0) * 1000.0).round() / 1000.0));
-        // 소리 입력 자리: 마지막 이미지 입력 뒤, 배경음악 앞
-        let idx: Vec<usize> = a.iter().enumerate().filter(|(_, x)| *x == "-i").map(|(i, _)| i).collect();
-        let ai = idx.len() - 2; // 배경음악이 마지막
-        let at = idx[ai];
-        assert_eq!(a[at - 4], "-ss"); assert_eq!(a[at - 3], format!("{ta:.3}"));
-        assert_eq!(a[at - 2], "-to"); assert_eq!(a[at - 1], format!("{tb:.3}"));
-        assert_eq!(a[at + 1], r.source.to_string_lossy());
-        assert!(fg.contains(&format!("[{}:a]atrim=start=", idx.len() - 1)), "배경음악 번호가 밀림: {fg}");
-        // 구간마다: 원본 [a−d, b−d) 를 소리 입력 기준으로 자르고 영상 구간 길이로 맞춘다
-        for (i, s) in segs.iter().enumerate() {
-            let w = sync::window(s.start, s.end, d);
-            let want = format!("[{ai}:a]atrim=start={:.3}:end={:.3},asetpts=PTS-STARTPTS", (w.src_start - ta).max(0.0), (w.src_end - ta).max(0.0));
-            let piece = export::audio_piece(ai as i32, s.start, s.end, start_t, ta, d);
-            assert!(piece.starts_with(&want), "구간 {i}: {piece} / {want}");
-            assert!(piece.contains(",apad,atrim=end="), "길이 유지 {piece}");
-            assert!(fg.contains(&format!("{piece},afade=t=in:")), "구간 {i} 필터가 그래프에 있음");
+fn exported_mp4_really_shifts() {
+    if !have_ffmpeg() { eprintln!("ffmpeg 없음: 건너뜀"); return; }
+    // 컷 하나: [1, 4.5) + [5, 8.5) → 삑은 출력 2.0초와 4.5초 (소리 기준이라 d 와 상관없이 그대로)
+    let ranges = [(1.0, 4.5), (5.0, 8.5)];
+    let mut table = String::from("| 설정(초) | 삑 시각 | 번쩍임 시각 | 번쩍임−삑 | 영상 길이 | 소리 길이 |\n");
+    for d in [0.0, 0.1, -0.1, 0.5, -0.5, 0.75, -0.75] {
+        let (mp4, segs) = export_clip(&ranges, d, &format!("cut_{}", (d * 1000.0) as i64));
+        // 삑(원본 소리 3초·6초)이 나와야 할 출력 시각 = 편집 구간(프레임에 맞춘 것)에서 계산. 자막도 같은 계산을 쓴다
+        let want = [3.0 - segs[0].start, (segs[0].end - segs[0].start) + 6.0 - segs[1].start];
+        for s in segs.iter().zip(&ranges) { assert!((s.0.start - s.1.0).abs() < 0.034 && (s.0.end - s.1.1).abs() < 0.034, "구간은 편집한 자리에서 한 프레임 안 ({d}): {:?}", s.0); }
+        let (fl, bp, vl, al) = measure_mp4(&mp4);
+        table += &format!("| {d:+.2} | {bp:.3?} | {fl:.3?} | {:+.3?} | {vl:.3} | {al:.3} |\n", fl.iter().zip(&bp).map(|(f, b)| f - b).collect::<Vec<_>>());
+        assert_eq!(bp.len(), 2, "삑 둘 ({d}) {bp:?}");
+        assert_eq!(fl.len(), 2, "번쩍임 둘 ({d}) {fl:?}");
+        for (i, (want, b)) in want.iter().zip(&bp).enumerate() {
+            assert!((b - want).abs() < 0.025, "삑 {i} 는 소리·자막 기준 제자리 ({d}): {b} / {want}");
+            assert!((fl[i] - b + d).abs() <= 0.036, "번쩍임−삑 = −d ({d}): {:.3}", fl[i] - b);
         }
+        assert!((vl - 7.0).abs() < 0.08 && (al - 7.0).abs() < 0.08, "길이 유지 ({d}): 영상 {vl} 소리 {al}");
     }
-    // 0초 근처 구간을 늦추면 앞 무음(adelay)
-    let p = export::audio_piece(4, 0.1, 1.0, 0.0, 0.0, 0.3);
-    assert_eq!(p, "[4:a]atrim=start=0.000:end=0.700,asetpts=PTS-STARTPTS,adelay=delays=200.000:all=1,apad,atrim=end=0.900");
-    let p = export::audio_piece(4, 0.0, 0.2, 0.0, 0.0, 0.5);
-    assert_eq!(p, "[4:a]atrim=start=0:end=0.200,asetpts=PTS-STARTPTS,volume=0,apad,atrim=end=0.200");
-    // 끝 범위가 모자라지 않게
-    let segs = vec![edl::Segment { start: 0.0, end: 2.0, ..r0.segs[0].clone() }];
-    let (ta, tb) = export::audio_input(&segs, 0.0, 3.0, 5.0).unwrap();
-    assert!(ta == 0.0 && tb >= 3.0);
-}
-
-/// 소리 둘(48kHz 두 채널 섞인 f32)의 지연: b 가 a 보다 몇 초 늦은지 (8kHz 모노 교차상관, ±max 초)
-fn lag(a: &[f32], b: &[f32], max: f64) -> f64 {
-    let mono = |x: &[f32]| -> Vec<f32> { x.chunks_exact(12).map(|c| c.iter().sum::<f32>() / 12.0).collect() };   // 6 프레임 평균 → 8kHz
-    let (a, b) = (mono(a), mono(b));
-    let n = a.len().min(b.len());
-    let m = (max * 8000.0) as i64;
-    let mut best = (f64::MIN, 0i64);
-    for k in -m..=m {
-        let mut s = 0f64;
-        for i in 0..n as i64 { let j = i + k; if j >= 0 && (j as usize) < n { s += (a[i as usize] * b[j as usize]) as f64; } }
-        if s > best.0 { best = (s, k); }
-    }
-    best.1 as f64 / 8000.0
+    println!("{table}");
 }
 
 #[test]
-fn preview_audio_really_shifts() {
-    let src = std::path::Path::new("F:/aside/sermon-shorts-app/cache/yt/uSE5pZB3gtQ/part_4955_5100.mp4");
-    if !src.exists() { eprintln!("시험 영상 없음: 건너뜀"); return; }
-    // 한 구간 6초 (원본 20~26초)
-    let spans = player::timeline(&[(20.0, 26.0)]);
-    let base = player::decode_preview_audio(src, &spans, 0.0, 0.0);
-    assert_eq!(base.len(), 6 * player::RATE as usize * 2, "길이는 영상 구간 그대로");
-    for d in [0.3, -0.3] {
-        let x = player::decode_preview_audio(src, &spans, 0.0, d);
-        assert_eq!(x.len(), base.len(), "길이 유지 ({d})");
-        let l = lag(&base, &x, 0.5);
-        println!("미리보기 오프셋 {d:+}: 잰 지연 {:+.1} ms", l * 1000.0);
-        assert!((l - d).abs() <= 0.02, "미리보기 지연 {l} (원함 {d})");
+fn offset_at_the_edges_of_the_source() {
+    if !have_ffmpeg() { return; }
+    // 영상 맨 앞에서 −2초: 처음 2초는 첫 장면을 붙든다
+    let (mp4, _) = export_clip(&[(0.0, 7.0)], -2.0, "head");
+    let (fl, bp, vl, _) = measure_mp4(&mp4);
+    println!("맨 앞 −2초: 삑 {bp:.3?} 번쩍임 {fl:.3?} 길이 {vl:.3}");
+    assert!((vl - 7.0).abs() < 0.08, "{vl}");
+    assert!((bp[0] - 3.0).abs() < 0.04 && (fl[0] - 5.0).abs() <= 0.04, "{bp:?} {fl:?}");
+    // 영상 맨 끝에서 +2초: 마지막 장면을 붙든다
+    let (mp4, _) = export_clip(&[(5.0, 12.0)], 2.0, "tail");
+    let (fl, bp, vl, al) = measure_mp4(&mp4);
+    println!("맨 끝 +2초: 삑 {bp:.3?} 번쩍임 {fl:.3?} 길이 {vl:.3}/{al:.3}");
+    assert!((vl - 7.0).abs() < 0.1 && (al - 7.0).abs() < 0.1, "{vl} {al}");
+    assert!((bp[0] - 1.0).abs() < 0.04, "{bp:?}");
+}
+
+#[test]
+fn preview_really_shifts() {
+    if !have_ffmpeg() { return; }
+    let src = flash_source();
+    let spans = player::timeline(&[(1.0, 4.5), (5.0, 8.5)]);
+    let au = player::decode_preview_audio(&src, &spans, 0.0, 1.0);
+    assert_eq!(au.len(), 7 * player::RATE as usize * 2, "길이는 구간 그대로");
+    let mono: Vec<f32> = au.chunks_exact(2).map(|c| c[0]).collect();
+    let bp = beep_onsets(&mono, player::RATE as f64);
+    for d in [0.0, 0.1, -0.1, 0.5, -0.5] {
+        let frames = player::decode_preview_video(&src, &spans, 0.0, d, 64, 36);
+        let flashes: Vec<f64> = (0..frames.len()).filter(|&i| frames[i].rgba[0] > 128 && (i == 0 || frames[i - 1].rgba[0] <= 128)).map(|i| frames[i].out_t).collect();
+        println!("미리보기 {d:+}: 삑 {bp:.3?} 번쩍임 {flashes:.3?}");
+        assert_eq!(flashes.len(), 2, "{flashes:?}");
+        for i in 0..2 { assert!((flashes[i] - bp[i] + d).abs() <= 0.036, "미리보기 번쩍임−삑 = −d ({d}): {}", flashes[i] - bp[i]); }
     }
+    // 0.5배속: 길이는 두 배, 삑 시각도 두 배
+    let slow = player::decode_preview_audio(&src, &spans, 0.0, 0.5);
+    assert_eq!(slow.len(), 14 * player::RATE as usize * 2);
+    let mono: Vec<f32> = slow.chunks_exact(2).map(|c| c[0]).collect();
+    let sb = beep_onsets(&mono, player::RATE as f64);
+    println!("0.5배속 삑 {sb:.3?}");
+    assert!((sb[0] - bp[0] * 2.0).abs() < 0.12 && (sb[1] - bp[1] * 2.0).abs() < 0.12, "{sb:?} / {bp:?}");
 }
