@@ -76,6 +76,12 @@ jobs:
         run: |
           VER="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           cargo run --release --example make_delta -- dist/SermonShorts.app "$VER" mac-${{ matrix.label }} dist
+      - name: ffmpeg 확인 (nonfree 없음·앱이 쓰는 기능·9:16 내보내기·16kHz wav)
+        if: matrix.target == ''
+        run: bash tools/mac_ffmpeg_check.sh dist/SermonShorts.app smoke/ffmpeg
+      - name: 내보내기 시험 (묶은 ffmpeg 로 앱의 내보내기 코드를 돌려 길이·자막·소리 위치 비교)
+        if: matrix.target == ''
+        run: PATH="$PWD/dist/SermonShorts.app/Contents/Resources/bin:$PATH" cargo test --release --test export_compare --test savefile --test vox_dsp_parity -- --nocapture
       - name: 실행 시험 (화면·내보내기)
         if: matrix.target == ''
         run: bash tools/mac_smoke.sh dist/SermonShorts.app smoke

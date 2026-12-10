@@ -1,6 +1,6 @@
 #!/bin/bash
 # 맥 앱 묶음 만들기 (GitHub 맥 서버에서): dist/SermonShorts.app → ZIP·DMG
-#   Contents/MacOS/SermonShorts, Contents/Resources/{assets,bin}. ffmpeg·ffprobe 는 Electron판과 같은 ffmpeg-static b6.1.1.
+#   Contents/MacOS/SermonShorts, Contents/Resources/{assets,bin}. ffmpeg·ffprobe 는 jellyfin-ffmpeg 의 portable GPL 빌드.
 #   Apple 칩은 서명 없는 코드를 실행하지 않으므로 ad-hoc 서명한다.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,8 +10,22 @@ APP="dist/SermonShorts.app"
 rm -rf dist; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin"
 cp "${SS_BIN:-target/release/sermon_shorts}" "$APP/Contents/MacOS/SermonShorts"   # SS_BIN: 교차 빌드한 실행 파일
 rsync -a --exclude google-client.json assets "$APP/Contents/Resources/"
+# ffmpeg·ffprobe: 나눠 줄 수 있는 GPL 빌드여야 한다 (--enable-nonfree 빌드는 배포 금지).
+# 판을 바꾸면 아래 SHA-256, licenses/FFMPEG-SOURCE.txt, docs/THIRD_PARTY_NOTICES.md 를 함께 고친다
+FFVER=8.1.3-2
+case "$ARCH" in
+  arm64) FFARCH=macarm64; FFSHA=d898cc819e7c4e9219d6410ddbdaada0838f14bec6ff89e283639915394cb43f ;;
+  x64) FFARCH=mac64; FFSHA=d394180f1155f84857544a48a99869f5741ccc50c5a1f73d2797429a2b326448 ;;
+  *) echo "모르는 칩: $ARCH (arm64 | x64)" >&2; exit 1 ;;
+esac
+FFTMP="$(mktemp -d)"
+curl -fsSL --retry 3 -o "$FFTMP/ffmpeg.tar.xz" "https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v$FFVER/jellyfin-ffmpeg_${FFVER}_portable_$FFARCH-gpl.tar.xz"
+echo "$FFSHA  $FFTMP/ffmpeg.tar.xz" | shasum -a 256 -c -
+tar -xJf "$FFTMP/ffmpeg.tar.xz" -C "$APP/Contents/Resources/bin" ffmpeg ffprobe
+rm -rf "$FFTMP"
+# 빌드 구성은 실행 파일 안에 글자로 들어 있다 (교차 빌드처럼 실행할 수 없는 서버에서도 확인)
 for t in ffmpeg ffprobe; do
-  curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/$t-darwin-$ARCH.gz" | gunzip > "$APP/Contents/Resources/bin/$t"
+  if LC_ALL=C grep -aq -e '--enable-nonfree' "$APP/Contents/Resources/bin/$t"; then echo "$t 이 --enable-nonfree 빌드입니다: 배포할 수 없습니다" >&2; exit 1; fi
 done
 # 맥 내장 받아쓰기 도우미 (tools/mac_stt, macOS 26 이상에서 동작). 만들려면 macOS 26 SDK 가 있어야 한다: 없으면 빼고 만든다(그 앱은 위스퍼만 쓴다)
 SDKV="$(xcrun --show-sdk-version 2>/dev/null || echo 0)"
