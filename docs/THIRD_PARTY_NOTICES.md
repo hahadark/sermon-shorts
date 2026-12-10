@@ -7,11 +7,11 @@
 | 구성 요소 | 들어 있는 곳 | 라이선스 | 출처 |
 |---|---|---|---|
 | FFmpeg·ffprobe 9.0.2 (gyan.dev full build) | Windows `bin/` | GPL v3 이상 | https://www.gyan.dev/ffmpeg/builds/ |
-| FFmpeg·ffprobe (ffmpeg-static b6.1.1) | macOS 앱 `Contents/Resources/bin/` | GPL | https://github.com/eugeneware/ffmpeg-static |
+| FFmpeg·ffprobe 8.1.3 (jellyfin-ffmpeg 8.1.3-2 portable GPL 빌드) | macOS 앱 `Contents/Resources/bin/` | GPL v3 이상 | https://github.com/jellyfin/jellyfin-ffmpeg |
 | yt-dlp 2026.10.26 (단독 실행 파일) | Windows `assets/bin/` | Unlicense. 실행 파일에 함께 묶인 의존성은 각자의 라이선스 | https://github.com/yt-dlp/yt-dlp |
 | NSIS 설치·제거 프로그램 | Windows 설치판 | zlib/libpng (LZMA 압축 모듈은 CPL 1.0 + 예외) | https://nsis.sourceforge.io/License |
 
-- FFmpeg: GPL 전문은 [FFMPEG-GPLv3.txt](FFMPEG-GPLv3.txt), 빌드 구성과 소스를 받는 곳은 [FFMPEG-SOURCE.txt](../licenses/FFMPEG-SOURCE.txt)(설치본에서는 같은 폴더). 포함한 실행 파일은 수정하지 않았습니다. 빌드 구성은 `ffmpeg -version`, 라이선스 안내는 `ffmpeg -L`로 확인합니다. 원본 소스: https://ffmpeg.org/download.html · https://git.ffmpeg.org/ffmpeg.git . 빌드 제공자의 빌드·소스 안내는 위 출처에 있습니다. 이 바이너리를 다시 배포하려면 제공자에게서 대응 소스와 빌드 자료를 확보해 안내를 유지해야 합니다.
+- FFmpeg: GPL 전문은 [FFMPEG-GPLv3.txt](FFMPEG-GPLv3.txt), 빌드 구성과 소스를 받는 곳은 [FFMPEG-SOURCE.txt](../licenses/FFMPEG-SOURCE.txt)(설치본에서는 같은 폴더). 포함한 실행 파일은 이 앱에서 수정하지 않았습니다(macOS 판은 앱 묶음에 넣으며 코드 서명만 다시 합니다). macOS 판은 Jellyfin 프로젝트가 FFmpeg 에 자체 패치를 더해 빌드한 것이며, 패치와 빌드 스크립트는 그 소스 태그에 있습니다. 빌드 구성은 `ffmpeg -version`, 라이선스 안내는 `ffmpeg -L`로 확인합니다. 원본 소스: https://ffmpeg.org/download.html · https://git.ffmpeg.org/ffmpeg.git . 빌드 제공자의 빌드·소스 안내는 위 출처에 있습니다. 이 바이너리를 다시 배포하려면 제공자에게서 대응 소스와 빌드 자료를 확보해 안내를 유지해야 합니다.
 - yt-dlp: [YTDLP-LICENSE.txt](YTDLP-LICENSE.txt), 출처 [YTDLP-SOURCE.txt](../licenses/YTDLP-SOURCE.txt). 의존성 라이선스는 원 프로젝트의 `THIRD_PARTY_LICENSES`를 확인하세요. 앱은 새 판을 공식 릴리스에서 받아 쓸 수 있습니다.
 - macOS 묶음에는 yt-dlp가 없습니다(아래 4번). `ss-stt-apple`(맥 내장 받아쓰기 도우미)은 이 저장소의 코드이며 macOS의 음성 인식 기능을 부릅니다.
 - **JavaScript 런타임(Node.js·Deno)은 포함하지 않습니다.** 유튜브 가져오기에 필요하면 사용자가 직접 설치합니다.

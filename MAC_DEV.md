@@ -36,7 +36,7 @@ bash tools/mac_bundle.sh arm64 arm64      # Intel 맥이면: bash tools/mac_bund
 open dist/SermonShorts.app
 bash tools/mac_smoke.sh dist/SermonShorts.app smoke   # 빈 사용자 자료로 화면 찍기 + 시험 영상 내보내기
 ```
-- `mac_bundle.sh` 는 `dist/SermonShorts.app` 과 ZIP·DMG 를 만든다. ffmpeg·ffprobe 는 ffmpeg-static b6.1.1 을 받아 넣는다.
+- `mac_bundle.sh` 는 `dist/SermonShorts.app` 과 ZIP·DMG 를 만든다. ffmpeg·ffprobe 는 jellyfin-ffmpeg 8.1.3-2 portable GPL 빌드를 받아(SHA-256 확인) 넣는다. **`--enable-nonfree` 빌드는 나눠 줄 수 없으므로 쓰지 않는다**(0.6.0 까지 쓰던 ffmpeg-static 의 맥 빌드가 그랬다). 판을 바꾸면 `mac_bundle.sh` 의 판·SHA-256, `licenses/FFMPEG-SOURCE.txt`, `docs/THIRD_PARTY_NOTICES.md` 를 함께 고치고 `bash tools/mac_ffmpeg_check.sh dist/SermonShorts.app smoke/ffmpeg` 로 확인한다(맥 CI 도 돈다). 다음 릴리스 노트의 '포함' 줄에는 Mac ffmpeg 를 jellyfin-ffmpeg 8.1.3-2 로 적는다.
 - 서명: 환경 변수 `MAC_SIGN_HASH`(+`MAC_SIGN_KEYCHAIN`)가 있으면 그 인증서로, 없으면 임시 서명(-). **릴리즈 빌드는 GitHub Actions 가 늘 같은 인증서("SermonShorts Code Signing")로 서명**해서 업데이트해도 맥이 같은 앱으로 알아본다(폴더·키체인 허락 유지). 로컬 임시 서명 빌드는 실행할 때마다 다른 앱으로 보일 수 있으니, 키체인·폴더 허락을 묻는 문제를 시험할 때는 이 점을 감안한다. 인증서(p12)는 PC `F:\aside\sermon-shorts-secrets\mac-sign\` 에 있다(필요하면 사용자에게 받는다).
 - 사용자 자료(맥): `~/Library/Application Support/SermonShorts` (설정 `settings.json`, 자동 저장, 테마, 칸 크기 `layout.json`, 업데이트 `rust-update/`). 시험할 때는 실제 자료를 건드리지 않게 `SS_USER_DATA_DIR=$(mktemp -d)` 를 쓴다.
 
