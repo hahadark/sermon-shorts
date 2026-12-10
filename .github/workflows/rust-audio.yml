@@ -28,4 +28,10 @@ jobs:
       - name: 소리 위치·채널·목소리 보정 시험
         run: PATH="$PWD/dist/SermonShorts.app/Contents/Resources/bin:$PATH" cargo test --release --test sync_offset --test audio_channel --test voice_cleanup -- --nocapture --test-threads=1
       - name: AI 잡음 제거 (공식 arm64 실행 파일을 받아서 실행)
-        run: PATH="$PWD/dist/SermonShorts.app/Contents/Resources/bin:$PATH" cargo test --release --test voice_cleanup ai_ -- --ignored --nocapture --test-threads=1
+        run: |
+          export PATH="$PWD/dist/SermonShorts.app/Contents/Resources/bin:$PATH"
+          # 맥의 말하기 기능으로 만든 말소리 + 쉬- 잡음
+          say -o "$RUNNER_TEMP/say.aiff" "Today we share the word of God together. [[slnc 900]] Prayer is a conversation with God. [[slnc 900]] We speak and God listens. [[slnc 900]] So we pray every single day. [[slnc 900]] May you keep your place of prayer this week."
+          D="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$RUNNER_TEMP/say.aiff")"
+          ffmpeg -v error -y -i "$RUNNER_TEMP/say.aiff" -f lavfi -i "anoisesrc=color=pink:amplitude=0.03:r=48000:d=$D:seed=7" -filter_complex "[0:a]aresample=48000,volume=0.4[s];[s][1:a]amix=inputs=2:duration=first:normalize=0,pan=stereo|c0=c0|c1=c0" -c:a pcm_s16le "$RUNNER_TEMP/noisy.wav"
+          SS_NOISY_VIDEO="$RUNNER_TEMP/noisy.wav" cargo test --release --test voice_cleanup ai_ -- --ignored --nocapture --test-threads=1

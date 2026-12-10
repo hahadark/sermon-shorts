@@ -210,8 +210,9 @@ fn whisper_still_hears_every_sentence() {
     }
 }
 
-/// AI 잡음 제거: 공식 릴리스에서 실제로 받아(SHA256 확인) 돌린다. 인터넷이 필요해서 따로:
-/// `cargo test --release --test voice_cleanup ai_ -- --ignored --nocapture --test-threads=1`
+/// AI 잡음 제거: 공식 릴리스에서 실제로 받아(SHA256 확인) 돌린다. 인터넷과 **사람 말소리**에 잡음을 섞은 영상이 필요해서 따로:
+/// (만든 소리는 AI 가 잡음으로 보고 지운다)
+/// `SS_NOISY_VIDEO=<말+잡음 영상·소리> cargo test --release --test voice_cleanup ai_ -- --ignored --nocapture --test-threads=1`
 #[test]
 #[ignore]
 fn ai_noise_removal_downloads_and_runs() {
@@ -226,8 +227,7 @@ fn ai_noise_removal_downloads_and_runs() {
         assert!(*last.lock().unwrap() > 0.999);
     }
     assert!(deepfilter::installed());
-    // 말처럼 들리는 시험 소리가 아니라 실제 말(SS_NOISY_VIDEO)이 있으면 그것으로
-    let src = std::env::var("SS_NOISY_VIDEO").map(PathBuf::from).unwrap_or_else(|_| noisy_source("ai"));
+    let src = PathBuf::from(std::env::var("SS_NOISY_VIDEO").expect("SS_NOISY_VIDEO: 사람 말소리에 잡음을 섞은 파일"));
     let before = mono(&src);
     let stats = |x: &[f32]| { let mut v: Vec<f64> = x.chunks(SR / 20).map(db).collect(); v.sort_by(f64::total_cmp); (v[v.len() * 9 / 10], v[v.len() / 10]) };
     // AI 만 (다른 단계 끔)
