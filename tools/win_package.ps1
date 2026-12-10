@@ -22,7 +22,7 @@ $lic = Join-Path $pkg 'licenses'; New-Item -ItemType Directory $lic | Out-Null
 Copy-Item LICENSE (Join-Path $lic 'LICENSE')
 Copy-Item docs\THIRD_PARTY_NOTICES.md, docs\FFMPEG-GPLv3.txt, docs\YTDLP-LICENSE.txt $lic
 Copy-Item licenses\* $lic
-foreach ($f in 'LICENSE','THIRD_PARTY_NOTICES.md','FFMPEG-GPLv3.txt','YTDLP-LICENSE.txt','FFMPEG-SOURCE.txt','YTDLP-SOURCE.txt','RUST-LIBRARIES.html','README.txt') { if (-not (Test-Path (Join-Path $lic $f))) { throw "라이선스 문서 없음: $f" } }
+foreach ($f in 'LICENSE','THIRD_PARTY_NOTICES.md','FFMPEG-GPLv3.txt','YTDLP-LICENSE.txt','FFMPEG-SOURCE.txt','YTDLP-SOURCE.txt','RUST-LIBRARIES.html','README.txt','DEEPFILTERNET.txt') { if (-not (Test-Path (Join-Path $lic $f))) { throw "라이선스 문서 없음: $f" } }
 $readme = Join-Path $BinFrom '읽어보세요.txt'
 (Get-Content $readme -Raw) -replace '\d+\.\d+\.\d+(-beta\.\d+)?', $ver | Set-Content (Join-Path $pkg '읽어보세요.txt') -Encoding utf8
 $zip = Join-Path $Dist "$name.zip"

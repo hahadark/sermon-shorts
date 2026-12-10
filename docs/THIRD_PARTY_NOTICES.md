@@ -49,6 +49,7 @@
 | Whisper 모델 [large-v3](https://huggingface.co/Systran/faster-whisper-large-v3)·[medium](https://huggingface.co/Systran/faster-whisper-medium) | 모델 받기, 첫 자막 생성 때 | MIT |
 | 정렬 모델 [kresnik/wav2vec2-large-xlsr-korean](https://huggingface.co/kresnik/wav2vec2-large-xlsr-korean) | 자막 생성 때 | Apache-2.0 |
 | Claude Code | AI 연결에서 설치를 누를 때 | Anthropic의 약관 |
+| [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) deep-filter 0.5.6 (모델 포함, 약 27 MB) | [목소리] 탭에서 [AI 잡음 제거 받기]를 누를 때 | MIT 또는 Apache-2.0 (licenses 폴더의 DEEPFILTERNET.txt) |
 
 위 Python 패키지들이 함께 설치하는 하위 의존성은 각 패키지의 라이선스를 따릅니다. 운영체제의 기능(Microsoft Edge, Windows 음성, macOS 받아쓰기·`say`)과 Chrome은 앱이 배포하지 않고 컴퓨터에 있는 것을 씁니다.
 

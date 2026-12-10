@@ -1,0 +1,31 @@
+# 소리 기능 시험 (Apple 칩 맥): 앱에 묶는 ffmpeg 로 소리 위치·채널 고르기·목소리 보정을 돌려 보고,
+# AI 잡음 제거(DeepFilterNet 공식 arm64 실행 파일)를 실제로 받아서 돌아가는지 확인한다.
+name: Rust Audio (Mac)
+
+on:
+  push:
+    branches: [rust]
+  workflow_dispatch:
+
+jobs:
+  audio:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 빌드
+        run: cargo build --release
+      - name: 앱 묶음 (배포하는 ffmpeg 받기)
+        run: bash tools/mac_bundle.sh arm64 arm64
+      - name: 목소리 보정에 쓰는 필터가 있는지
+        run: |
+          F="$(dist/SermonShorts.app/Contents/Resources/bin/ffmpeg -hide_banner -filters)"
+          for n in highpass afftdn equalizer deesser acompressor agate loudnorm alimiter ebur128 pan atempo tpad apad atrim aresample; do
+            echo "$F" | awk '{print $2}' | grep -qx "$n" || { echo "필터 없음: $n"; exit 1; }
+            echo "있음: $n"
+          done
+      - name: 소리 위치·채널·목소리 보정 시험
+        run: PATH="$PWD/dist/SermonShorts.app/Contents/Resources/bin:$PATH" cargo test --release --test sync_offset --test audio_channel --test voice_cleanup -- --nocapture --test-threads=1
+      - name: AI 잡음 제거 (공식 arm64 실행 파일을 받아서 실행)
+        run: PATH="$PWD/dist/SermonShorts.app/Contents/Resources/bin:$PATH" cargo test --release --test voice_cleanup ai_ -- --ignored --nocapture --test-threads=1

@@ -209,3 +209,72 @@ fn whisper_still_hears_every_sentence() {
         println!("{}: 낱말 {}개 {}", Path::new(p).file_name().unwrap().to_string_lossy(), words.len(), words.join(" "));
     }
 }
+
+/// AI 잡음 제거: 공식 릴리스에서 실제로 받아(SHA256 확인) 돌린다. 인터넷이 필요해서 따로:
+/// `cargo test --release --test voice_cleanup ai_ -- --ignored --nocapture --test-threads=1`
+#[test]
+#[ignore]
+fn ai_noise_removal_downloads_and_runs() {
+    use sermon_shorts::deepfilter;
+    work();
+    let none = AtomicBool::new(false);
+    if !deepfilter::installed() {
+        let last = Mutex::new(0f32);
+        let t = std::time::Instant::now();
+        deepfilter::download(&|f| *last.lock().unwrap() = f, &none).expect("받기");
+        println!("받기 {} MB, {:.1}초", deepfilter::size_mb(), t.elapsed().as_secs_f64());
+        assert!(*last.lock().unwrap() > 0.999);
+    }
+    assert!(deepfilter::installed());
+    // 말처럼 들리는 시험 소리가 아니라 실제 말(SS_NOISY_VIDEO)이 있으면 그것으로
+    let src = std::env::var("SS_NOISY_VIDEO").map(PathBuf::from).unwrap_or_else(|_| noisy_source("ai"));
+    let before = mono(&src);
+    let stats = |x: &[f32]| { let mut v: Vec<f64> = x.chunks(SR / 20).map(db).collect(); v.sort_by(f64::total_cmp); (v[v.len() * 9 / 10], v[v.len() / 10]) };
+    // AI 만 (다른 단계 끔)
+    let only = Cleanup { preset: Preset::Custom, ai: true, highpass: false, denoise: false, eq: false, deess: false, comp: false, gate: false, loudness: false, ..Cleanup::preset_of(Preset::Natural) };
+    let t = std::time::Instant::now();
+    let x = mono(&render(&src, Channel::Stereo, &only));
+    let secs = before.len() as f64 / SR as f64;
+    let ((s0, g0), (s, g)) = (stats(&before), stats(&x));
+    let lag = lag_ms(&before, &x);
+    println!("AI 만: {:.0}초 소리를 {:.1}초에 · 큰 곳 {s0:.1}→{s:.1} dB · 조용한 곳 {g0:.1}→{g:.1} dB · 밀림 {lag} ms · 길이 차이 {} 샘플", secs, t.elapsed().as_secs_f64(), x.len() as i64 - before.len() as i64);
+    assert!((s - g) - (s0 - g0) > 6.0, "잡음이 줄지 않음");
+    assert!(lag.abs() <= 10, "{lag}ms 밀림");
+    assert!((x.len() as i64 - before.len() as i64).abs() < SR as i64 / 20);
+    // 전체 설정과 함께
+    let full = Cleanup::preset_of(Preset::Natural).choose(Preset::Clear);
+    let full = Cleanup { ai: true, denoise: false, ..full };
+    let out = render(&src, Channel::Stereo, &full);
+    let y = mono(&out);
+    let (s, g) = stats(&y);
+    println!("AI + 또렷하게: {:.1} LUFS · 큰 곳 {s:.1} dB · 조용한 곳 {g:.1} dB · 밀림 {} ms", lufs(&out), lag_ms(&before, &y));
+    assert!((lufs(&out) - cleanup::TARGET_LUFS).abs() < 1.5);
+    if let Ok(d) = std::env::var("SS_CLEANUP_PICTURES") { let d = PathBuf::from(d); std::fs::create_dir_all(&d).unwrap(); wave_picture(&out, &d.join("speech_ai.png")); std::fs::copy(&out, d.join("speech_ai.wav")).unwrap(); }
+}
+
+/// 2분이 넘는 소리는 나눠서 처리한다: 나눈 곳(120초·240초)에서도 길이·시각·크기가 이어진다
+#[test]
+#[ignore]
+fn ai_long_audio_is_seamless() {
+    use sermon_shorts::deepfilter;
+    let dir = work();
+    let none = AtomicBool::new(false);
+    if !deepfilter::installed() { deepfilter::download(&|_| {}, &none).expect("받기"); }
+    // 계속 이어지는 말소리 흉내 250초
+    let src = dir.join("long.wav");
+    let o = media::command("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "aevalsrc=(0.6+0.4*sin(2*PI*4*t))*between(mod(t\\,2)\\,0.3\\,1.8)*(0.15*sin(2*PI*220*t)+0.09*sin(2*PI*660*t)+0.06*sin(2*PI*1540*t)):s=48000:d=250",
+        "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.01:r=48000:d=250:seed=3", "-filter_complex", "amix=inputs=2:normalize=0", "-ac", "2", "-c:a", "pcm_s16le"]).arg(&src).output().unwrap();
+    assert!(o.status.success());
+    let seen = Mutex::new(vec![]);
+    let t = std::time::Instant::now();
+    let out = deepfilter::run(&src, &dir.join("ai-long"), 250.0, &|f| seen.lock().unwrap().push(f), &none).expect("처리");
+    let (a, b) = (mono(&src), mono(&out));
+    println!("250초 소리를 {:.1}초에 · 길이 {} / {} 샘플 · 진행 {:?}", t.elapsed().as_secs_f64(), b.len(), a.len(), seen.lock().unwrap());
+    assert_eq!(a.len(), b.len());
+    for at in [60usize, 120, 180, 240] {
+        let w = (at - 4) * SR..(at + 4) * SR;
+        let lag = lag_ms(&a[w.clone()], &b[w.clone()]);
+        println!("{at}초 근처: 원본 {:.1} dB → {:.1} dB · 밀림 {lag} ms", db(&a[w.clone()]), db(&b[w.clone()]));
+        assert!(lag.abs() <= 10);
+    }
+}

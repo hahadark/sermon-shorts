@@ -8,6 +8,7 @@
   FFMPEG-GPLv3.txt           GNU GPL v3 전문 (ffmpeg)
   YTDLP-SOURCE.txt           yt-dlp 의 라이선스와 출처
   YTDLP-LICENSE.txt          yt-dlp 의 Unlicense 전문
+  DEEPFILTERNET.txt          AI 잡음 제거(DeepFilterNet, 누를 때만 받음)의 출처와 라이선스
   RUST-LIBRARIES.html        실행 파일에 들어간 Rust 라이브러리의 라이선스 (cargo-about 로 만듦, 웹 브라우저로 열기)
 
 글꼴·아이콘·pdf.js 의 라이선스 전문은 앱의 assets 폴더(assets\fonts\OFL-*.txt, assets\icons\, assets\pdfjs\)에 있습니다.

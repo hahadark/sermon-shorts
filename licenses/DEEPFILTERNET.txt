@@ -1,0 +1,43 @@
+AI 잡음 제거 (DeepFilterNet)
+============================
+
+이 앱에는 들어 있지 않습니다. [목소리] 탭의 [AI 잡음 제거 받기]를 누른 경우에만
+DeepFilterNet 의 공식 GitHub 릴리스에서 실행 파일을 받아 앱 데이터 폴더(runtime/bin)에 둡니다.
+받은 파일은 SHA-256 으로 확인하며 수정하지 않습니다.
+
+  이름      deep-filter 0.5.6 (학습된 모델이 실행 파일 안에 들어 있음)
+  만든이    Hendrik Schröter 와 기여자
+  출처      https://github.com/Rikorose/DeepFilterNet
+  파일      https://github.com/Rikorose/DeepFilterNet/releases/tag/v0.5.6
+              deep-filter-0.5.6-x86_64-pc-windows-msvc.exe   (Windows, 26,912,256 바이트)
+              sha256 75e11fa16445f560cb6b021521ddb89e89270d13b83089705d98776f58fd7915
+              deep-filter-0.5.6-aarch64-apple-darwin         (Apple 칩 맥, 27,877,081 바이트)
+              sha256 4601e7f4e4c03e59a4c5b5000216ef3add3e808799cfccd95e14e83ea4611081
+  라이선스  MIT 또는 Apache License 2.0 중 선택 (코드와 모델 모두)
+              https://github.com/Rikorose/DeepFilterNet/blob/v0.5.6/LICENSE-APACHE
+              https://github.com/Rikorose/DeepFilterNet/blob/v0.5.6/LICENSE-MIT
+
+실행 파일에 함께 컴파일된 Rust 라이브러리(tract 등)는 각자의 라이선스를 따릅니다.
+
+----------------------------------------------------------------------
+MIT License
+----------------------------------------------------------------------
+The MIT License (MIT)
+Copyright (c) 2021 Hendrik Schröter
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

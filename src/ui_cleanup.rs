@@ -2,6 +2,7 @@
 //! 설정이 바뀌면 뒤에서 보정한 wav 를 새로 만들고(cleanup::render), 다 되면 미리보기가 그 소리를 튼다. 내보내기도 같은 wav 를 쓴다.
 use crate::*;
 use sermon_shorts::cleanup::{self, Cleanup, Preset};
+use sermon_shorts::deepfilter;
 use sermon_shorts::player::AudioSrc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -19,6 +20,14 @@ pub(crate) struct Job {
 }
 impl Drop for Job { fn drop(&mut self) { self.cancel.store(true, Ordering::Relaxed); } }
 
+/// AI 잡음 제거를 받는 중
+pub(crate) struct Download {
+    rx: Receiver<Result<(), String>>,
+    progress: Arc<Mutex<f32>>,
+    cancel: Arc<AtomicBool>,
+}
+impl Drop for Download { fn drop(&mut self) { self.cancel.store(true, Ordering::Relaxed); } }
+
 /// 같은 구간을 보정 전 → 후 → 전 … 번갈아
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Compare { pub from: f64, pub to: f64, pub after: bool, pub turns: u32 }
@@ -26,6 +35,8 @@ pub(crate) struct Compare { pub from: f64, pub to: f64, pub after: bool, pub tur
 #[derive(Default)]
 pub(crate) struct State {
     pub job: Option<Job>,
+    pub download: Option<Download>,
+    pub download_err: Option<String>,
     /// 만들지 못한 것: (대상, 이유)
     pub err: Option<(PathBuf, String)>,
     /// 만들 대상이 마지막으로 바뀐 때
@@ -69,8 +80,43 @@ impl App {
         if !c.is_on() { self.stop_compare(); }
     }
 
+    /// AI 잡음 제거 받기 (단추를 눌렀을 때만)
+    pub(crate) fn download_ai(&mut self) {
+        if self.clean.download.is_some() { return; }
+        let progress = Arc::new(Mutex::new(0f32));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (p2, c2) = (progress.clone(), cancel.clone());
+        std::thread::spawn(move || { let _ = tx.send(deepfilter::download(&|f| *p2.lock().unwrap() = f, &c2)); });
+        self.clean.download = Some(Download { rx, progress, cancel });
+        self.clean.download_err = None;
+    }
+    /// AI 잡음 제거 켜기·끄기. 켜면 기본 잡음 줄이기(afftdn) 대신 쓴다
+    pub(crate) fn set_ai(&mut self, on: bool) {
+        self.clean.err = None;
+        self.change_cleanup(|c| {
+            if on && !c.is_on() { *c = c.choose(Preset::Natural); }
+            c.ai = on;
+            c.denoise = !on;
+        });
+    }
+
     /// 매 화면: 필요하면 보정한 소리 만들기 · 다 되면 알리기 · 전/후 비교 넘기기
     pub(crate) fn cleanup_tick(&mut self, ctx: &egui::Context) {
+        if let Some(d) = &self.clean.download {
+            match d.rx.try_recv() {
+                Ok(r) => {
+                    self.clean.download = None;
+                    match r {
+                        // 받자마자 켠다
+                        Ok(()) => { self.set_ai(true); self.toast("AI 잡음 제거를 받았습니다".to_string()); }
+                        Err(e) => { self.clean.download_err = Some(e); }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => { self.clean.download = None; }
+                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(150)),
+            }
+        }
         if let Some(j) = &self.clean.job {
             match j.rx.try_recv() {
                 Ok(r) => {
@@ -168,6 +214,33 @@ impl App {
             });
         });
         if let Some(p) = pick { self.change_cleanup(|x| *x = x.choose(p)); }
+        let c = self.cleanup();
+        // AI 잡음 제거: 받지 않았으면 받기 단추, 받았으면 켜기
+        let (mut get, mut ai) = (false, None);
+        if deepfilter::ASSET.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                indent(ui);
+                if let Some(d) = &self.clean.download {
+                    let f = *d.progress.lock().unwrap();
+                    ui.add(egui::Spinner::new().size(11.0).color(style::PRIMARY));
+                    ui.label(RichText::new(format!("AI 잡음 제거 받는 중 {:.0}% (약 {} MB)", f * 100.0, deepfilter::size_mb())).size(11.5).color(style::TEXT2));
+                } else if deepfilter::installed() {
+                    let mut on = c.is_on() && c.ai;
+                    let r = ui.checkbox(&mut on, RichText::new("AI 잡음 제거").size(12.5)).on_hover_text("DeepFilterNet 으로 말소리만 남깁니다. 켜면 기본 '잡음 줄이기' 대신 씁니다. 긴 영상은 시간이 걸립니다");
+                    rects.push(("ai", r.rect));
+                    if r.changed() { ai = Some(on); }
+                } else {
+                    let r = ui.add(egui::Button::new(RichText::new(format!("AI 잡음 제거 받기 (약 {} MB)", deepfilter::size_mb())).size(12.0).color(style::TEXT2)).fill(Color32::WHITE).stroke(Stroke::new(1.0, style::BORDER_STRONG)).corner_radius(CornerRadius::same(8)).min_size(egui::vec2(0.0, 26.0)))
+                        .on_hover_text("에어컨·선풍기·웅성거림처럼 큰 잡음에 좋습니다. 한 번만 받으면 됩니다 (DeepFilterNet, 무료 공개 도구)");
+                    rects.push(("ai-get", r.rect));
+                    get = r.clicked();
+                    if c.ai && ui.small_button("AI 없이 쓰기").clicked() { ai = Some(false); }
+                }
+            });
+            if let Some(e) = &self.clean.download_err { ui.horizontal_wrapped(|ui| { indent(ui); ui.add(egui::Label::new(RichText::new(e).size(11.5).color(Color32::from_rgb(0xb9, 0x1c, 0x1c))).wrap()); }); }
+        }
+        if get { self.download_ai(); }
+        if let Some(on) = ai { self.set_ai(on); }
         let c = self.cleanup();
         // 만드는 중·준비됨·실패
         let mut retry = false;

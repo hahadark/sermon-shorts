@@ -2410,8 +2410,9 @@ impl App {
                     7 if idle && el > 0.8 => {
                         info["compareStop"] = json!({ "ok": self.clean.compare.is_none() && !self.player.playing() && ready(self) });
                         if let Some(r) = rect(self, "details") { self.t_click(r.center(), egui::Modifiers::NONE); }
-                        next = Some(8);
+                        next = Some(16);
                     }
+                    16 if idle && el > 0.8 => { self.t_scroll_voice(-150.0); next = Some(8); }
                     8 => {
                         let r = rect(self, "st-gate");
                         if let Some(r) = self.t_stable("clean-gate", r) { if el > 0.8 { self.t_click(egui::pos2(r.left() + 9.0, r.center().y), egui::Modifiers::NONE); next = Some(9); } }
@@ -2439,8 +2440,9 @@ impl App {
                     12 if el > 3.0 && ready(self) => {
                         info["reopen"] = json!({ "preset": self.cleanup().preset.id(), "ok": self.cleanup().preset == Preset::Custom && !self.cleanup().gate });
                         self.design_tab = DesignTab::Voice; self.clean.details = false;
-                        next = Some(13);
+                        next = Some(17);
                     }
+                    17 if el > 0.8 => { self.t_scroll_voice(1500.0); next = Some(13); }
                     13 if el > 1.0 => { if let Some(r) = rect(self, "off") { self.t_click(r.center(), egui::Modifiers::NONE); } next = Some(14); }
                     14 if idle && el > 1.0 => {
                         info["off"] = json!({ "preset": self.cleanup().preset.id(), "file": src_file(self), "ok": self.cleanup().preset == Preset::Off && src_file(self).is_none() });
@@ -2458,6 +2460,49 @@ impl App {
                     t.step = 99;
                 } else if let Some(n) = next { t.step = n; t.t0 = Instant::now(); }
             }
+            // AI 잡음 제거: [받기] 단추 → 실제로 받기(인터넷) → 켜진 채로 보정한 소리 → 끄면 기본 잡음 줄이기로
+            ("deepflow", s) if s < 99 => {
+                let rect = |a: &App, k: &str| a.clean.rects.iter().find(|x| x.0 == k).map(|x| x.1);
+                let el = t.t0.elapsed().as_secs_f64();
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap_or(json!({}));
+                let idle = self.test_input.is_empty();
+                let ready = |a: &App| a.cleaned_file().is_some() && a.player.audio_src().file == a.cleaned_file();
+                let mut next = None;
+                let mut finish = false;
+                match s {
+                    0 if el > 4.0 => { self.design_tab = DesignTab::Voice; self.panes.tabs = 760.0; next = Some(1); }
+                    1 => {
+                        let r = rect(self, "ai-get");
+                        if let Some(r) = self.t_stable("ai-get", r) {
+                            info["button"] = json!({ "installed": sermon_shorts::deepfilter::installed(), "mb": sermon_shorts::deepfilter::size_mb(), "ok": !sermon_shorts::deepfilter::installed() });
+                            if el > 1.0 { shot(ctx, std::env::var("SS_SHOT2").ok().map(PathBuf::from), false); self.t_click(r.center(), egui::Modifiers::NONE); next = Some(2); }
+                        } else if el > 20.0 { info["err"] = json!("받기 단추가 없음"); finish = true; }
+                    }
+                    2 if idle && sermon_shorts::deepfilter::installed() && self.clean.download.is_none() && ready(self) => {
+                        let c = self.cleanup();
+                        info["downloaded"] = json!({ "seconds": el, "preset": c.preset.id(), "ai": c.ai, "denoise": c.denoise, "ok": c.ai && !c.denoise && c.is_on() });
+                        next = Some(3);
+                    }
+                    3 if el > 1.5 => { shot(ctx, std::env::var("SS_SHOT3").ok().map(PathBuf::from), false); next = Some(4); }
+                    4 if el > 0.8 => { if let Some(r) = rect(self, "ai") { self.t_click(egui::pos2(r.left() + 9.0, r.center().y), egui::Modifiers::NONE); } next = Some(5); }
+                    5 if idle && el > 1.0 && ready(self) => {
+                        let c = self.cleanup();
+                        info["off"] = json!({ "ai": c.ai, "denoise": c.denoise, "ok": !c.ai && c.denoise });
+                        finish = true;
+                    }
+                    _ => {}
+                }
+                self.test_words = info.to_string();
+                if finish || el > 120.0 {
+                    let all = ["button", "downloaded", "off"].iter().all(|k| info[*k]["ok"] == true);
+                    info["pass"] = json!(all);
+                    info["stepAtEnd"] = json!(s);
+                    info["downloadError"] = json!(self.clean.download_err);
+                    if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&info).unwrap()); }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    t.step = 99;
+                } else if let Some(n) = next { t.step = n; t.t0 = Instant::now(); }
+            }
             ("syncflow", s) if s < 99 => {
                 let rect = |a: &App, k: &str| a.audio.sync_rects.iter().find(|x| x.0 == k).map(|x| x.1);
                 let el = t.t0.elapsed().as_secs_f64();
@@ -2466,8 +2511,10 @@ impl App {
                 let mut next = None;
                 let mut finish = false;
                 match s {
-                    0 if el > 3.0 => { self.design_tab = DesignTab::Voice; self.panes.tabs = 600.0; info["start"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset() }); next = Some(1); }
-                    1 => {
+                    0 if el > 3.0 => { self.design_tab = DesignTab::Voice; self.panes.tabs = 600.0; info["start"] = json!({ "offset": self.audio_offset(), "player": self.player.audio_offset() }); next = Some(20); }
+                    // 소리 위치 줄은 보정 묶음 아래: 보이게 굴린다
+                    20 if el > 1.0 => { self.t_scroll_voice(-600.0); next = Some(1); }
+                    1 if idle && el > 1.5 => {
                         let r = rect(self, "+0.1");
                         if let (Some(p), Some(m)) = (self.t_stable("sync+0.1", r), rect(self, "-0.01")) {
                             self.t_click(p.center(), egui::Modifiers::NONE); self.t_click(p.center(), egui::Modifiers::NONE); self.t_click(m.center(), egui::Modifiers::NONE);
@@ -2623,6 +2670,14 @@ pub(crate) fn shot(ctx: &egui::Context, out: Option<PathBuf>, close: bool) {
 
 /// 시험용 가짜 입력 (한 화면에 한 묶음씩)
 impl App {
+    /// [목소리] 탭 안에서 굴리기 (보정 단추 자리에 마우스를 두고)
+    fn t_scroll_voice(&mut self, dy: f32) {
+        let Some(r) = self.clean.rects.iter().find(|x| x.0 == "details").map(|x| x.1) else { return };
+        let at = egui::pos2(r.center().x, r.center().y.clamp(500.0, 700.0));
+        self.t_queue(vec![egui::Event::PointerMoved(at), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE }], egui::Modifiers::NONE);
+        self.t_queue(vec![], egui::Modifiers::NONE);
+    }
+
     fn t_queue(&mut self, ev: Vec<egui::Event>, mods: egui::Modifiers) { self.test_input.push_back((ev, mods)); }
     fn t_press(&mut self, p: egui::Pos2, mods: egui::Modifiers, pressed: bool) { self.t_queue(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: mods }], mods); }
     pub(crate) fn t_click(&mut self, p: egui::Pos2, mods: egui::Modifiers) {
