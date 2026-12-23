@@ -38,6 +38,7 @@ impl App {
         let k = rect.width() / template::W as f32;
         let to_screen = |r: egui::Rect| egui::Rect::from_min_max(rect.min + r.min.to_vec2() * k, rect.min + r.max.to_vec2() * k);
         let ctx = ui.ctx().clone();
+        if self.test.is_some() { self.test_stable.insert("stage".into(), rect); }
         // 층 그리기 요청
         let tk = self.theme_key;
         let base_key = hkey(&format!("base{tk}"));

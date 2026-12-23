@@ -9,6 +9,9 @@
 //!   기준을 일부러 바꿀 때만 `SS_UPDATE_BASELINE=1 cargo test --release --test export_compare` 로 다시 쓴다.
 //! - 자막 자리는 같은 프로젝트를 자막 글만 비워 한 번 더 내보내 두 영상의 차이로 잰다 (제목·꼬리말·영상은 같아서 지워진다).
 //! - 예전 Electron 판과 그림 단위로 견주는 것은 tools/parity.ps1 (이 PC 의 Electron 시험 결과 필요), ffmpeg 인자 전체는 tests/export_args_parity.rs.
+// 맥 CI 가 묶은 ffmpeg 로 도는 파일이라 영상 맞춤(contain) 자리 시험도 여기서 같이 돈다
+#[path = "contain_fit.rs"]
+mod contain_fit;
 use serde_json::{json, Value};
 use sermon_shorts::{edl, export, media, model::{EditSettings, Overrides, Word}, theme};
 use std::path::{Path, PathBuf};

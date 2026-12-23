@@ -138,10 +138,14 @@ impl App {
         if let Some(t) = &mut self.trim { if t.solo { t.solo = false; self.player.stop(); self.trim_loop = None; self.dirty = true; } }
     }
 
+    /// 단어 i 의 끝을 직접 정할 때: 바로 뒤 단어 앞의 예전 컷 표시 정리 (word_trim::own_cut)
+    fn own_next(&mut self, i: usize) {
+        if let Some(n) = (i + 1..self.project.words.len()).find(|&k| self.project.words[k].timed()) { sermon_shorts::word_trim::own_cut(&mut self.project.words, n); }
+    }
     fn key_a(&self) -> String { format!("e:{}", self.project.words[self.trim.as_ref().unwrap().idx_a].id) }
     fn key_b(&self) -> String { format!("s:{}", self.project.words[self.trim.as_ref().unwrap().idx_b].id) }
-    pub(crate) fn a_end(&self) -> f64 { let t = self.trim.as_ref().unwrap(); self.project.overrides.get(&self.key_a()).copied().unwrap_or(t.center_a) }
-    pub(crate) fn b_start(&self) -> f64 { let t = self.trim.as_ref().unwrap(); self.project.overrides.get(&self.key_b()).copied().unwrap_or(t.center_b) }
+    pub(crate) fn a_end(&self) -> f64 { let t = self.trim.as_ref().unwrap(); edl::end_value(&self.project.words, &self.project.overrides, t.idx_a).unwrap_or(t.center_a) }
+    pub(crate) fn b_start(&self) -> f64 { let t = self.trim.as_ref().unwrap(); edl::start_value(&self.project.words, &self.project.overrides, t.idx_b).unwrap_or(t.center_b) }
 
     /// 자막 미세 조정: 시작(B)·끝(A) 값을 넣는다. 이웃 말과 붙어 있으면 안쪽으로 당길 때만 컷을 만든다
     fn set_range_value(&mut self, handle: char, val: f64) {
@@ -159,7 +163,7 @@ impl App {
                     if self.fine_cut(a) { let w = &mut self.project.words[a]; w.cut_before = false; w.extra.remove("fineCut"); self.project.overrides.remove(&format!("e:{pid}")); }
                     self.project.overrides.remove(&format!("s:{aid}"));
                 }
-            } else { self.project.overrides.insert(format!("s:{aid}"), val.max(0.0)); }
+            } else { sermon_shorts::word_trim::own_cut(&mut self.project.words, a); self.project.overrides.insert(format!("s:{aid}"), val.max(0.0)); }
         } else {
             let b = ia;
             let bid = self.project.words[b].id;
@@ -172,7 +176,7 @@ impl App {
                     if self.fine_cut(b + 1) { let w = &mut self.project.words[b + 1]; w.cut_before = false; w.extra.remove("fineCut"); self.project.overrides.remove(&format!("s:{nid}")); }
                     self.project.overrides.remove(&format!("e:{bid}"));
                 }
-            } else { self.project.overrides.insert(format!("e:{bid}"), val); }
+            } else { self.own_next(b); self.project.overrides.insert(format!("e:{bid}"), val); }
         }
     }
 
@@ -183,7 +187,8 @@ impl App {
             let v = if handle == 'B' { val.min(self.a_end() - 0.05) } else { val.max(self.b_start() + 0.05) };
             self.set_range_value(handle, v);
         } else {
-            let k = if handle == 'A' { self.key_a() } else { self.key_b() };
+            let (ia, ib) = (t.idx_a, t.idx_b);
+            let k = if handle == 'A' { self.own_next(ia); self.key_a() } else { sermon_shorts::word_trim::own_cut(&mut self.project.words, ib); self.key_b() };
             self.project.overrides.insert(k, val);
         }
         if self.trim.as_ref().is_some_and(|t| t.dragging) { self.dirty = true; } else { self.commit(); self.recompute(); }

@@ -296,6 +296,14 @@ fn fit_del(words: &[Word], ov: &mut Overrides, s: &EditSettings, l: Option<usize
     }
 }
 
+/// 미세 조정 값을 사용자가 지금 직접 정했다: 단어 i 앞 컷의 두 말 중 하나가 지워져 있으면 자동·예전 컷 표시를 치워
+/// 넣은 값이 그대로 쓰이게 한다 (edl::start_value·end_value 는 표시가 있으면 지우기 전 값으로 보고 지운 말 밖으로 당긴다)
+pub fn own_cut(words: &mut [Word], i: usize) {
+    let Some(p) = timed_before(words, i) else { return };
+    if words[p].del || words[i].del { for k in ["gapCut", "fineCut"] { words[i].extra.remove(k); } }
+}
+fn timed_before(words: &[Word], i: usize) -> Option<usize> { words.get(..i)?.iter().rposition(|w| w.timed()) }
+
 /// 조각(단어) i 를 지우거나 되살린다. 양옆 경계의 컷을 조각 끝에 바짝 맞춰 지운 소리가 새지 않게 한다
 pub fn set_del(words: &mut [Word], ov: &mut Overrides, s: &EditSettings, i: usize, del: bool) {
     if i >= words.len() { return; }

@@ -831,6 +831,51 @@ impl App {
                 self.unsaved = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9;
             }
+            // 미리보기 = 내보내기: 원본 시각 SS_TEST_SEEK 의 미리보기 찍기(SS_SHOT2) → 휠로 확대·끌어서 위치 바꾸고 찍기(SS_SHOT3) → 그대로 내보내기.
+            // 보고에 무대 자리·영상 위치·구간을 적어 찍은 화면과 영상 프레임을 밖에서 견준다
+            ("wysiwyg", 0) if t.t0.elapsed().as_secs_f64() > 3.0 => {
+                let src = std::env::var("SS_TEST_SEEK").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                self.player.seek_src(src);
+                t.step = 1; t.t0 = Instant::now();
+            }
+            ("wysiwyg", 1) if t.t0.elapsed().as_secs_f64() > 2.0 => {
+                self.test_words = json!({ "crop0": [self.crop.scale, self.crop.x, self.crop.y] }).to_string();
+                shot(ctx, std::env::var("SS_SHOT2").ok().map(PathBuf::from), false);
+                t.step = 2; t.t0 = Instant::now();
+            }
+            ("wysiwyg", 2) if t.t0.elapsed().as_secs_f64() > 1.0 => {
+                let c = self.test_stable["stage"].center();
+                let n = egui::Modifiers::NONE;
+                self.t_queue(vec![egui::Event::PointerMoved(c), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -500.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: n }], n);
+                for _ in 0..30 { self.t_queue(vec![], n); }
+                self.t_press(c, n, true);
+                for i in 1..=10 { self.t_queue(vec![egui::Event::PointerMoved(c + egui::vec2(3.0, -1.5) * i as f32)], n); }
+                self.t_press(c + egui::vec2(30.0, -15.0), n, false);
+                self.t_queue(vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))], n);
+                t.step = 3; t.t0 = Instant::now();
+            }
+            ("wysiwyg", 3) if self.test_input.is_empty() && t.t0.elapsed().as_secs_f64() > 2.0 => {
+                shot(ctx, std::env::var("SS_SHOT3").ok().map(PathBuf::from), false);
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap_or(json!({}));
+                let r = self.test_stable["stage"];
+                info["crop1"] = json!([self.crop.scale, self.crop.x, self.crop.y]);
+                info["stage"] = json!([r.min.x, r.min.y, r.width(), r.height()]); info["ppp"] = json!(ctx.pixels_per_point());
+                info["outT"] = json!(self.player.out_t); info["srcT"] = json!(self.player.src_now());
+                info["segs"] = json!(self.segs.iter().map(|s| json!([s.start, s.end, s.first_word_id, s.last_word_id])).collect::<Vec<_>>());
+                self.test_words = info.to_string();
+                t.step = 4; t.t0 = Instant::now();
+            }
+            ("wysiwyg", 4) if t.t0.elapsed().as_secs_f64() > 1.0 => {
+                self.export_to(PathBuf::from(t.report.clone().unwrap()).with_extension("mp4"));
+                t.step = 5; t.t0 = Instant::now();
+            }
+            ("wysiwyg", 5) if self.export_view.is_some() || (self.export.is_none() && t.t0.elapsed().as_secs_f64() > 5.0) => {
+                let mut info: Value = serde_json::from_str(&self.test_words).unwrap_or(json!({}));
+                info["exported"] = json!(t.report.as_ref().is_some_and(|p| PathBuf::from(p).with_extension("mp4").is_file()));
+                if let Some(p) = &t.report { let _ = std::fs::write(p, serde_json::to_string_pretty(&info).unwrap()); }
+                self.unsaved = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close); t.step = 9;
+            }
             // 내보내기 → 완성 영상 창 → (가짜) 유튜브 올리기 → 업로드 기록
             ("exportflow", 0) if t.t0.elapsed().as_secs_f64() > 3.0 => {
                 self.title = "오늘의 말씀 / 하나님 중심의 *기도*".into();

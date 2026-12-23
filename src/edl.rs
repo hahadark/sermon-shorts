@@ -111,8 +111,32 @@ pub fn auto_start(words: &[Word], i: usize, start: f64, pad_before: f64) -> f64 
     }
 }
 
+/// 단어 b 앞의 컷이 자동 정리·미세 조정으로 만든 것(gapCut·fineCut)인데 바로 앞 (시각 있는) 단어가 지금 지워져 있는가.
+/// 이 표시는 앞뒤 단어가 모두 남아 있을 때만 생기므로, 그때 넣은 s:/e: 값은 지우기 전의 것이다.
+/// 지운 뒤 사용자가 다시 정하면 표시를 치운다 (word_trim::own_cut)
+fn cut_mark(w: &Word) -> bool { w.cut_before && ["gapCut", "fineCut"].iter().any(|k| w.extra.get(*k).and_then(|v| v.as_bool()) == Some(true)) }
+
+/// 묶음 첫 단어 i 의 시작 미세 조정 값. 앞 단어를 지우기 전에 넣은 값이면 지운 말 끝보다 앞으로는 가지 않는다
+pub fn start_value(words: &[Word], ov: &Overrides, i: usize) -> Option<f64> {
+    let w = words.get(i)?;
+    let v = ov.get(&format!("s:{}", w.id)).copied().filter(|v| v.is_finite())?;
+    match words[..i].iter().rev().find(|p| p.timed()) {
+        Some(p) if p.del && cut_mark(w) => Some(jsmax(v, jsmin(p.end, w.start))),
+        _ => Some(v),
+    }
+}
+/// 묶음 끝 단어 i 의 끝 미세 조정 값. 뒤 단어를 지우기 전에 넣은 값이면 지운 말 시작을 넘지 않는다
+pub fn end_value(words: &[Word], ov: &Overrides, i: usize) -> Option<f64> {
+    let w = words.get(i)?;
+    let v = ov.get(&format!("e:{}", w.id)).copied().filter(|v| v.is_finite())?;
+    match words[i + 1..].iter().find(|n| n.timed()) {
+        Some(n) if n.del && cut_mark(n) => Some(jsmin(v, jsmax(n.start, w.end))),
+        _ => Some(v),
+    }
+}
+
 /// 지워지지 않은 연속 단어 묶음 → 구간 (order 가 있으면 조각을 그 순서로).
-/// 경계: 미세 조정 값(s:/e:)이 있으면 그 값 그대로 (최종), 없으면 여유를 주되 이웃한 지운 말 소리 안으로는 넘지 않게 (auto_start·auto_end)
+/// 경계: 미세 조정 값(s:/e:)이 있으면 그 값 그대로 (최종, 다만 이웃 말을 지우기 전에 넣은 값은 지운 말 안으로 넘지 않게 = start_value·end_value), 없으면 여유를 주되 이웃한 지운 말 소리 안으로는 넘지 않게 (auto_start·auto_end)
 pub fn build_segments(words: &[Word], s: &EditSettings, ov: &Overrides, duration: Option<f64>, order: Option<&[i64]>) -> Vec<Segment> {
     if words.is_empty() { return vec![]; }
     if order.is_some_and(|o| !o.is_empty()) {
@@ -172,28 +196,41 @@ fn build_plain(words: &[Word], a: usize, b: usize, s: &EditSettings, ov: &Overri
     }
     if let Some(c) = cur { groups.push(c); }
     // 2) 패딩(지운 말 소리 안으로는 넘지 않게), 미세 조정(그대로), 범위 안으로
-    let mut segs: Vec<Segment> = vec![];
+    let cut_blanks: Vec<&Word> = words.iter().filter(|d| d.del && d.timed() && d.text.trim().is_empty()).collect();
+    let mut segs: Vec<(Segment, f64, f64)> = vec![]; // 구간, 묶음의 단어 시작·끝
     for g in groups {
         let mut start = auto_start(words, g.fi, g.start, pad_before);
         let mut end = auto_end(words, g.li, g.end, pad_after);
-        if let Some(&os) = ov.get(&format!("s:{}", g.first)) { if os.is_finite() && os < end { start = os; } }
-        if let Some(&oe) = ov.get(&format!("e:{}", g.last)) { if oe.is_finite() && oe > start { end = oe; } }
+        if let Some(os) = start_value(words, ov, g.fi) { if os < end { start = os; } }
+        if let Some(oe) = end_value(words, ov, g.li) { if oe > start { end = oe; } }
+        // 지운 빈 조각(미세 조정 [나누기]로 사용자가 정확히 정한 자리)에는 미세 조정 값으로도 들어가지 않는다:
+        // 나누기·지우기 전에 넣은 값이 남아 지운 소리가 다시 나오지 않게
+        for d in &cut_blanks {
+            if d.end <= g.start + EPS && start < d.end { start = d.end; }
+            if d.start >= g.end - EPS && end > d.start { end = d.start; }
+        }
         start = clamp(start, 0.0, dur);
         end = clamp(end, 0.0, dur);
         if !(end > start) { continue; }
-        segs.push(Segment { id: format!("seg:{}", g.first), first_word_id: g.first, last_word_id: g.last, start, end, piece: None });
+        segs.push((Segment { id: format!("seg:{}", g.first), first_word_id: g.first, last_word_id: g.last, start, end, piece: None }, g.start, g.end));
     }
     // 3) 겹치면 합치기
     let mut merged: Vec<Segment> = vec![];
-    for s in segs {
+    let mut word_end = f64::MIN; // 지금 합친 구간에 든 단어들의 끝
+    for (s, ws, we) in segs {
         if let Some(prev) = merged.last_mut() {
             if s.start <= prev.end {
-                prev.start = jsmin(prev.start, s.start);
-                prev.end = jsmax(prev.end, s.end);
+                // 묶음은 시간 순서다: 뒤 묶음의 시작 값이 앞 묶음 시작보다 앞이거나 앞 묶음의 끝 값이 뒤 묶음 끝보다 뒤면
+                // 그 바깥의 지운 말까지 다시 들어가므로 (예: 빈 조각(지움) | 그리 | ✂ 대단해(s 가 빈 조각 안)) 넘친 만큼은 버린다.
+                // 단어 시각이 서로 겹친 때는 그 단어까지는 남긴다
+                if s.start < prev.start { prev.start = jsmax(s.start, jsmin(prev.start, ws)); }
+                prev.end = if s.end < prev.end { jsmin(prev.end, jsmax(s.end, word_end)) } else { s.end };
                 prev.last_word_id = s.last_word_id;
+                word_end = jsmax(word_end, we);
                 continue;
             }
         }
+        word_end = we;
         merged.push(s);
     }
     merged

@@ -305,9 +305,26 @@ pub fn build_args_grid(r: &Request, temp: &Path, line_images: &[Vec<LineImage>],
     let crop_y = format!("(in_h*{}-{crop_h}/2)", js_num(r.crop.y));
     let mut vsrc = "[vcat]";
     if layers.blur { fg += "[vcat]split=2[vmain][vbgsrc]; "; vsrc = "[vmain]"; }
-    fg += &format!("{vsrc}crop=w='{crop_w}':h='{crop_h}':x='{crop_x}':y='{crop_y}',scale={}:{}[vcrop]; ", js_num(vw), js_num(vh));
+    let contain = v["fit"].as_str() == Some("contain");
+    if contain {
+        // 맞추기(contain): 미리보기(template::placement)와 같은 계산. 원본을 상자 안에 들어가게 줄인 뒤 확대하고,
+        // 상자보다 크면 위치(x·y)대로 잘라 내고, 작으면 가운데 두고 남는 곳은 비워 둔다(아래 배경이 보임)
+        let (w, h, z) = (js_num(vw), js_num(vh), js_num(r.crop.scale.max(1.0)));
+        let sc = format!("min({w}/iw,{h}/ih)*{z}");
+        fg += &format!("{vsrc}scale=w='round(iw*{sc})':h='round(ih*{sc})',crop=w='min(iw,{w})':h='min(ih,{h})':x='clip(iw*{}-{w}/2,0,iw-ow)':y='clip(ih*{}-{h}/2,0,ih-oh)',format=rgba,pad={w}:{h}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0[vcrop]; ", js_num(r.crop.x.clamp(0.0, 1.0)), js_num(r.crop.y.clamp(0.0, 1.0)));
+    } else {
+        fg += &format!("{vsrc}crop=w='{crop_w}':h='{crop_h}':x='{crop_x}':y='{crop_y}',scale={}:{}[vcrop]; ", js_num(vw), js_num(vh));
+    }
     let mut vlabel = "[vcrop]";
-    if mask_in >= 0 { fg += &format!("[vcrop]format=rgba[vrgba]; [{mask_in}:v]scale={}:{},format=gray[vmask]; [vrgba][vmask]alphamerge[vround]; ", js_num(vw), js_num(vh)); vlabel = "[vround]"; }
+    if mask_in >= 0 {
+        if contain {
+            // 빈 곳(투명)은 그대로 두고 모서리만 둥글게: 투명도 × 모서리 그림
+            fg += &format!("[vcrop]split=2[vrgba][vpa]; [vpa]alphaextract[valpha]; [{mask_in}:v]scale={}:{},format=gray[vmask0]; [valpha][vmask0]blend=all_mode=multiply[vmask]; [vrgba][vmask]alphamerge[vround]; ", js_num(vw), js_num(vh));
+        } else {
+            fg += &format!("[vcrop]format=rgba[vrgba]; [{mask_in}:v]scale={}:{},format=gray[vmask]; [vrgba][vmask]alphamerge[vround]; ", js_num(vw), js_num(vh));
+        }
+        vlabel = "[vround]";
+    }
     if layers.blur { fg += &format!("[vbgsrc]{}[base]; ", blur_background_filter(&t["canvas"]["blur"])); }
     else if bg_in >= 0 { fg += &format!("[{bg_in}:v]format=rgba[base]; "); }
     else { fg += &format!("color=c={}:s=1080x1920:d=1[base]; ", s(&t["canvas"]["background"], "#000000").replace('#', "0x")); }
